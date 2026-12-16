@@ -34,8 +34,12 @@ export default async function handler(req, res) {
   const NORMAL_QUEUE = "news:queue:normal";
   const URGENT_QUEUE = "news:queue:urgent";
   const LOCK_KEY = "news:publish:lock";
+  const STORY_INDEX = "news:stories:recent";
+
   const NORMAL_INTERVAL = 20 * 60 * 1000;
   const NEWS_MAX_AGE = 60 * 60 * 1000;
+  const STORY_MAX_AGE = 48 * 60 * 60 * 1000;
+
   const LOCK_TOKEN = `${Date.now()}-${Math.random()}`;
 
   function decode(value = "") {
@@ -202,6 +206,71 @@ export default async function handler(req, res) {
 
   function isUrgent(title) {
     return /повітрян[а-яіїєґ]*\s+тривог|балістик|ракетн[а-яіїєґ]*\s+загроз|ракет[а-яіїєґ]*|дрон[а-яіїєґ]*|шахед|вибух[а-яіїєґ]*|обстріл[а-яіїєґ]*|удар[а-яіїєґ]*|загинул[а-яіїєґ]*|постраждал[а-яіїєґ]*|терміново|аварійн[а-яіїєґ]*\s+відключенн/i.test(title);
+  }
+
+  // Нормализация текста для сравнения новостей.
+  function getNewsWords(value = "") {
+    const stopWords = new Set([
+      "про", "для", "що", "як", "це", "та", "або", "але",
+      "від", "до", "на", "у", "в", "з", "із", "за", "під",
+      "the", "and", "for", "with", "from",
+      "сьогодні", "вчора", "ранок", "ранковий",
+      "повідомили", "заявили", "стало", "відомо",
+      "служба", "україни", "місто", "район",
+      "цей", "ця", "також", "після", "перед",
+      "через", "який", "яка", "яке", "вони",
+      "його", "її", "свої", "свою", "було",
+      "буде", "може", "має", "мають", "уже"
+    ]);
+
+    return new Set(
+      clean(value)
+        .toLowerCase()
+        .replace(/ґ/g, "г")
+        .replace(/[^a-zа-яіїє0-9\s]/gi, " ")
+        .split(/\s+/)
+        .filter(word => word.length >= 3 && !stopWords.has(word))
+    );
+  }
+
+  function compareWords(first, second) {
+    if (!first.size || !second.size) return 0;
+
+    let common = 0;
+
+    for (const word of first) {
+      if (second.has(word)) common++;
+    }
+
+    const smaller = Math.min(first.size, second.size);
+    const larger = Math.max(first.size, second.size);
+
+    const overlap = common / smaller;
+    const similarity = common / larger;
+
+    if (common >= 4 && overlap >= 0.55) return 1;
+    if (common >= 3 && overlap >= 0.7 && similarity >= 0.35) return 1;
+
+    return 0;
+  }
+
+  function isSameStory(first, second) {
+    const firstTitle = getNewsWords(first.title);
+    const secondTitle = getNewsWords(second.title);
+
+    const firstText = getNewsWords(
+      `${first.title} ${first.description || ""}`
+    );
+
+    const secondText = getNewsWords(
+      `${second.title} ${second.description || ""}`
+    );
+
+    if (compareWords(firstTitle, secondTitle)) {
+      return true;
+    }
+
+    return Boolean(compareWords(firstText, secondText));
   }
 
   async function sendTelegram(message, imageUrl = "") {
@@ -374,6 +443,34 @@ export default async function handler(req, res) {
 
     const now = Date.now();
     const cutoff = now - NEWS_MAX_AGE;
+    const storyCutoff = now - STORY_MAX_AGE;
+
+    // Загружаем истории, уже добавленные в очередь или опубликованные.
+    await redis([
+      "ZREMRANGEBYSCORE",
+      STORY_INDEX,
+      "-inf",
+      String(storyCutoff),
+    ]);
+
+    const storedStories = await redis([
+      "ZRANGE",
+      STORY_INDEX,
+      "0",
+      "-1",
+    ]);
+
+    const recentStories = [];
+
+    if (Array.isArray(storedStories)) {
+      for (const stored of storedStories) {
+        try {
+          recentStories.push(JSON.parse(stored));
+        } catch {
+          // Пропускаем повреждённую запись.
+        }
+      }
+    }
 
     const news = successfulFeeds
       .filter((item) => {
@@ -394,6 +491,7 @@ export default async function handler(req, res) {
 
     let addedToQueue = 0;
     let duplicates = 0;
+    let storyDuplicates = 0;
 
     for (const item of news) {
       const encodedLink = encodeURIComponent(item.link);
@@ -405,6 +503,16 @@ export default async function handler(req, res) {
 
       if (Number(alreadyPublished) > 0 || Number(alreadyQueued) > 0) {
         duplicates++;
+        continue;
+      }
+
+      // Проверяем, не является ли новость повтором уже известной истории.
+      const sameStory = recentStories.some(
+        (previous) => isSameStory(item, previous)
+      );
+
+      if (sameStory) {
+        storyDuplicates++;
         continue;
       }
 
@@ -422,8 +530,27 @@ export default async function handler(req, res) {
       await redis(["ZADD", queueName, String(publishedAt), queueItem]);
       await redis(["SET", queuedKey, "1", "EX", "2592000"]);
 
+      // Запоминаем историю на 48 часов.
+      const storyRecord = {
+        title: item.title,
+        description: item.description || "",
+        source: item.source,
+        date: item.date,
+      };
+
+      await redis([
+        "ZADD",
+        STORY_INDEX,
+        String(now),
+        JSON.stringify(storyRecord),
+      ]);
+
+      recentStories.push(storyRecord);
+
       addedToQueue++;
     }
+
+    await redis(["EXPIRE", STORY_INDEX, "172800"]);
 
     const urgentItems = await redis(["ZRANGE", URGENT_QUEUE, "0", "0"]);
     const normalItems = await redis(["ZRANGE", NORMAL_QUEUE, "0", "0"]);
@@ -460,6 +587,7 @@ export default async function handler(req, res) {
         normalQueue: Number(normalCount),
         urgentQueue: Number(urgentCount),
         duplicates,
+        storyDuplicates,
         failedFeeds,
         message: "No news is due for publication.",
       });
@@ -518,6 +646,7 @@ export default async function handler(req, res) {
       normalQueue: Number(normalCount),
       urgentQueue: Number(urgentCount),
       duplicates,
+      storyDuplicates,
       failedFeeds,
     });
   } catch (error) {
