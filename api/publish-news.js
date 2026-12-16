@@ -52,11 +52,15 @@ export default async function handler(req, res) {
       .replace(/&gt;/g, ">")
       .replace(/&#(\d+);/g, (_, n) => {
         const code = Number(n);
-        return code <= 0x10ffff ? String.fromCodePoint(code) : "";
+        return code <= 0x10ffff
+          ? String.fromCodePoint(code)
+          : "";
       })
       .replace(/&#x([0-9a-f]+);/gi, (_, n) => {
         const code = parseInt(n, 16);
-        return code <= 0x10ffff ? String.fromCodePoint(code) : "";
+        return code <= 0x10ffff
+          ? String.fromCodePoint(code)
+          : "";
       });
   }
 
@@ -80,6 +84,119 @@ export default async function handler(req, res) {
     return match ? decode(match[1]).trim() : "";
   }
 
+  function getAttribute(tag, name) {
+    const escapedName = name.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+    const pattern = new RegExp(
+      `(?:^|\\s)${escapedName}\\s*=\\s*(["'])(.*?)\\1`,
+      "i"
+    );
+
+    const match = tag.match(pattern);
+    return match ? decode(match[2]).trim() : "";
+  }
+
+  function normalizeImageUrl(value) {
+    if (!value) return "";
+
+    let url = decode(value)
+      .replace(/&amp;/g, "&")
+      .trim();
+
+    if (url.startsWith("//")) {
+      url = "https:" + url;
+    } else if (url.startsWith("http://")) {
+      url = url.replace(/^http:\/\//i, "https://");
+    }
+
+    try {
+      const parsed = new URL(url);
+
+      if (parsed.protocol !== "https:") {
+        return "";
+      }
+
+      return parsed.href;
+    } catch {
+      return "";
+    }
+  }
+
+  function isImageUrl(url) {
+    return /\.(jpe?g|png|webp|gif|avif)(?:[?#]|$)/i.test(url);
+  }
+
+  function getImage(item) {
+    const candidates = [];
+
+    // RSS enclosure
+    for (const match of item.matchAll(
+      /<enclosure\b[^>]*\/?>/gi
+    )) {
+      const tag = match[0];
+      const type = getAttribute(tag, "type");
+      const url = normalizeImageUrl(
+        getAttribute(tag, "url")
+      );
+
+      if (
+        url &&
+        ((type && type.toLowerCase().startsWith("image/")) ||
+          isImageUrl(url))
+      ) {
+        candidates.push(url);
+      }
+    }
+
+    // Media RSS: media:content
+    for (const match of item.matchAll(
+      /<media:content\b[^>]*\/?>/gi
+    )) {
+      const tag = match[0];
+      const type = getAttribute(tag, "type");
+      const url = normalizeImageUrl(
+        getAttribute(tag, "url")
+      );
+
+      if (
+        url &&
+        (!type || type.toLowerCase().startsWith("image/"))
+      ) {
+        candidates.push(url);
+      }
+    }
+
+    // Media RSS: media:thumbnail
+    for (const match of item.matchAll(
+      /<media:thumbnail\b[^>]*\/?>/gi
+    )) {
+      const url = normalizeImageUrl(
+        getAttribute(match[0], "url")
+      );
+
+      if (url) candidates.push(url);
+    }
+
+    // Изображения внутри description и content:encoded
+    const htmlFields = [
+      getTag(item, "description"),
+      getTag(item, "content:encoded"),
+    ];
+
+    for (const html of htmlFields) {
+      for (const match of html.matchAll(/<img\b[^>]*>/gi)) {
+        const tag = match[0];
+
+        const url =
+          normalizeImageUrl(getAttribute(tag, "src")) ||
+          normalizeImageUrl(getAttribute(tag, "data-src"));
+
+        if (url) candidates.push(url);
+      }
+    }
+
+    return [...new Set(candidates)][0] || "";
+  }
+
   async function redis(command) {
     const response = await fetch(redisUrl, {
       method: "POST",
@@ -99,7 +216,37 @@ export default async function handler(req, res) {
     return result.result;
   }
 
-  async function sendTelegram(message) {
+  async function sendTelegram(message, imageUrl = "") {
+    // Сначала пробуем отправить новость с фотографией.
+    if (imageUrl) {
+      try {
+        const photoResponse = await fetch(
+          `https://api.telegram.org/bot${token}/sendPhoto`,
+          {
+            method: "POST",
+            headers: {
+              "Content-Type": "application/json",
+            },
+            body: JSON.stringify({
+              chat_id: channel,
+              photo: imageUrl,
+              caption: message,
+              parse_mode: "HTML",
+            }),
+          }
+        );
+
+        const photoResult = await photoResponse.json();
+
+        if (photoResponse.ok && photoResult.ok) {
+          return true;
+        }
+      } catch {
+        // Если фото не загрузилось, отправляем текст.
+      }
+    }
+
+    // Резервный вариант: обычное текстовое сообщение.
     const response = await fetch(
       `https://api.telegram.org/bot${token}/sendMessage`,
       {
@@ -119,8 +266,12 @@ export default async function handler(req, res) {
     const result = await response.json();
 
     if (!response.ok || !result.ok) {
-      throw new Error(result.description || "Telegram send failed");
+      throw new Error(
+        result.description || "Telegram send failed"
+      );
     }
+
+    return false;
   }
 
   try {
@@ -148,6 +299,7 @@ export default async function handler(req, res) {
             date:
               getTag(item, "pubDate") ||
               getTag(item, "dc:date"),
+            image: getImage(item),
           };
         });
       })
@@ -165,9 +317,11 @@ export default async function handler(req, res) {
       throw new Error("All RSS feeds failed");
     }
 
-    // ПЕРВЫЙ ЗАПУСК:
-    // Запоминаем старые новости, но ничего не публикуем.
-    const initialized = await redis(["GET", "news:initialized"]);
+    // Первый запуск: запоминаем старые новости.
+    const initialized = await redis([
+      "GET",
+      "news:initialized",
+    ]);
 
     if (!initialized) {
       if (failedFeeds > 0) {
@@ -220,7 +374,6 @@ export default async function handler(req, res) {
       });
     }
 
-    // ПОСЛЕ ПЕРВОГО ЗАПУСКА:
     // Берём новости только за последние 15 минут.
     const now = Date.now();
     const cutoff = now - 15 * 60 * 1000;
@@ -244,6 +397,8 @@ export default async function handler(req, res) {
       );
 
     let published = 0;
+    let withPhotos = 0;
+    let withoutPhotos = 0;
     let duplicates = 0;
     let errors = 0;
 
@@ -268,7 +423,10 @@ export default async function handler(req, res) {
         `🇺🇦 УКРАЇНА NEWS`;
 
       try {
-        await sendTelegram(message);
+        const photoSent = await sendTelegram(
+          message,
+          item.image
+        );
 
         await redis([
           "SET",
@@ -279,7 +437,13 @@ export default async function handler(req, res) {
         ]);
 
         published++;
-      } catch (error) {
+
+        if (photoSent) {
+          withPhotos++;
+        } else {
+          withoutPhotos++;
+        }
+      } catch {
         errors++;
       }
     }
@@ -289,6 +453,8 @@ export default async function handler(req, res) {
       checked: successfulFeeds.length,
       freshNews: news.length,
       published,
+      withPhotos,
+      withoutPhotos,
       duplicates,
       errors,
       failedFeeds,
