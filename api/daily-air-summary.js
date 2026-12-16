@@ -92,8 +92,6 @@ export default async function handler(req, res) {
 
       const published = new Date(time[1]);
       if (!Number.isFinite(published.getTime())) continue;
-
-      // Берём только официальные сводки, опубликованные сегодня по Киеву.
       if (kyivDate(published) !== today) continue;
 
       const text = decode(body[1]).trim();
@@ -139,79 +137,131 @@ export default async function handler(req, res) {
       year: "numeric"
     }).format(report.published);
 
+    // Загружаем оригинальный JPG-шаблон с силуэтом Shahed.
+    const templateResponse = await fetch(
+      "https://ukraine-news-bot.vercel.app/air-attack-template.jpg",
+      { signal: AbortSignal.timeout(15000) }
+    );
+
+    if (!templateResponse.ok) {
+      throw new Error("Air attack template unavailable");
+    }
+
+    const templateBuffer = Buffer.from(await templateResponse.arrayBuffer());
+
+    // Подгоняем шаблон под формат инфографики.
+    const background = await sharp(templateBuffer)
+      .resize(1080, 1350, { fit: "cover", position: "centre" })
+      .jpeg()
+      .toBuffer();
+
+    const category = escapeHtml(
+      report.category.toUpperCase().slice(0, 55)
+    );
+
+    const count = escapeHtml(report.count);
+    const safeDate = escapeHtml(date);
+
+    // Прозрачные панели и текст поверх оригинального шаблона.
     const svg = `
     <svg width="1080" height="1350" viewBox="0 0 1080 1350"
       xmlns="http://www.w3.org/2000/svg">
       <defs>
-        <linearGradient id="bg" x1="0" y1="0" x2="1" y2="1">
-          <stop offset="0%" stop-color="#07152b"/>
-          <stop offset="100%" stop-color="#142b49"/>
+        <linearGradient id="topShade" x1="0" y1="0" x2="0" y2="1">
+          <stop offset="0%" stop-color="#020813" stop-opacity=".94"/>
+          <stop offset="100%" stop-color="#020813" stop-opacity="0"/>
         </linearGradient>
-        <linearGradient id="accent" x1="0" y1="0" x2="1" y2="0">
-          <stop offset="0%" stop-color="#ffd447"/>
-          <stop offset="100%" stop-color="#ff9f43"/>
+        <linearGradient id="bottomShade" x1="0" y1="0" x2="0" y2="1">
+          <stop offset="0%" stop-color="#020813" stop-opacity="0"/>
+          <stop offset="100%" stop-color="#020813" stop-opacity=".97"/>
+        </linearGradient>
+        <linearGradient id="gold" x1="0" y1="0" x2="1" y2="0">
+          <stop offset="0%" stop-color="#ffe17a"/>
+          <stop offset="100%" stop-color="#ffad32"/>
         </linearGradient>
       </defs>
 
-      <rect width="1080" height="1350" fill="url(#bg)"/>
-      <circle cx="850" cy="420" r="310" fill="#24466b" opacity=".22"/>
-      <circle cx="160" cy="900" r="300" fill="#24466b" opacity=".16"/>
+      <rect width="1080" height="390" fill="url(#topShade)"/>
+      <rect y="760" width="1080" height="590" fill="url(#bottomShade)"/>
 
-      <text x="540" y="105" text-anchor="middle"
-        font-family="Arial" font-size="34" font-weight="bold"
-        fill="#ffffff">УКРАЇНА NEWS</text>
+      <rect x="55" y="55" width="970" height="245" rx="28"
+        fill="#06111f" fill-opacity=".78"
+        stroke="#ffffff" stroke-opacity=".2" stroke-width="2"/>
 
-      <text x="540" y="190" text-anchor="middle"
-        font-family="Arial" font-size="45" font-weight="bold"
-        fill="#ffffff">ПІДСУМКИ ПОВІТРЯНОЇ АТАКИ</text>
+      <text x="540" y="112" text-anchor="middle"
+        font-family="Arial, sans-serif" font-size="30"
+        font-weight="bold" letter-spacing="5" fill="#ffffff">
+        УКРАЇНА NEWS
+      </text>
 
-      <text x="540" y="250" text-anchor="middle"
-        font-family="Arial" font-size="32" fill="#b9cce0">${escapeHtml(date)}</text>
+      <text x="540" y="185" text-anchor="middle"
+        font-family="Arial, sans-serif" font-size="49"
+        font-weight="bold" fill="#ffffff">
+        ПОВІТРЯНА АТАКА
+      </text>
 
-      <g transform="translate(540 440)" fill="#d9e5f2" opacity=".92">
-        <path d="M0,-150 L28,-25 L190,55 L190,82 L28,42
-          L15,145 L65,185 L60,205 L0,180
-          L-60,205 L-65,185 L-15,145 L-28,42
-          L-190,82 L-190,55 L-28,-25 Z"/>
-        <path d="M0,-150 L0,180" stroke="#7f9bb8" stroke-width="5"/>
-      </g>
+      <text x="540" y="245" text-anchor="middle"
+        font-family="Arial, sans-serif" font-size="30"
+        fill="#d5e2ef">${safeDate}</text>
 
-      <text x="540" y="690" text-anchor="middle"
-        font-family="Arial" font-size="30" fill="#b9cce0">
+      <rect x="95" y="455" width="890" height="390" rx="32"
+        fill="#06111f" fill-opacity=".82"
+        stroke="#ffffff" stroke-opacity=".28" stroke-width="2"/>
+
+      <text x="540" y="535" text-anchor="middle"
+        font-family="Arial, sans-serif" font-size="31"
+        font-weight="bold" letter-spacing="2" fill="#ffffff">
         ЗБИТО / ПОДАВЛЕНО
       </text>
 
-      <text x="540" y="890" text-anchor="middle"
-        font-family="Arial" font-size="190" font-weight="bold"
-        fill="#ffffff">${escapeHtml(report.count)}</text>
-
-      <rect x="110" y="950" width="860" height="8" rx="4"
-        fill="url(#accent)"/>
-
-      <text x="540" y="1040" text-anchor="middle"
-        font-family="Arial" font-size="38" font-weight="bold"
-        fill="#ffd447">${escapeHtml(report.category.toUpperCase())}</text>
-
-      <text x="540" y="1160" text-anchor="middle"
-        font-family="Arial" font-size="28" fill="#d9e5f2">
-        За офіційним повідомленням Повітряних Сил ЗСУ
+      <text x="540" y="735" text-anchor="middle"
+        font-family="Arial, sans-serif" font-size="190"
+        font-weight="bold" fill="url(#gold)">
+        ${count}
       </text>
 
-      <text x="540" y="1220" text-anchor="middle"
-        font-family="Arial" font-size="25" fill="#9fb5cc">
-        Джерело: t.me/kpszsu
+      <rect x="155" y="890" width="770" height="9" rx="4"
+        fill="url(#gold)"/>
+
+      <rect x="75" y="945" width="930" height="170" rx="25"
+        fill="#06111f" fill-opacity=".86"
+        stroke="#ffffff" stroke-opacity=".2" stroke-width="2"/>
+
+      <text x="540" y="1010" text-anchor="middle"
+        font-family="Arial, sans-serif" font-size="25"
+        fill="#c9d8e8">КАТЕГОРІЯ ЦІЛЕЙ</text>
+
+      <text x="540" y="1075" text-anchor="middle"
+        font-family="Arial, sans-serif" font-size="34"
+        font-weight="bold" fill="#ffe17a">
+        ${category}
       </text>
 
-      <text x="540" y="1290" text-anchor="middle"
-        font-family="Arial" font-size="25" fill="#ffffff">
-        Слава Україні!
+      <text x="540" y="1200" text-anchor="middle"
+        font-family="Arial, sans-serif" font-size="26"
+        fill="#ffffff">
+        Джерело: Повітряні Сили ЗСУ
+      </text>
+
+      <text x="540" y="1250" text-anchor="middle"
+        font-family="Arial, sans-serif" font-size="23"
+        fill="#c3d0df">
+        t.me/kpszsu
+      </text>
+
+      <text x="540" y="1310" text-anchor="middle"
+        font-family="Arial, sans-serif" font-size="25"
+        font-weight="bold" fill="#ffffff">
+        СЛАВА УКРАЇНІ!
       </text>
     </svg>`;
 
-    const image = await sharp(Buffer.from(svg)).png().toBuffer();
+    const image = await sharp(background)
+      .composite([{ input: Buffer.from(svg), top: 0, left: 0 }])
+      .png()
+      .toBuffer();
 
-    // Тестовый режим: проверяем данные и изображение,
-    // но не отправляем ничего в Telegram и не меняем Redis.
+    // Тестовый режим ничего не отправляет в Telegram и не меняет Redis.
     if (testMode) {
       return res.status(200).json({
         success: true,
@@ -226,7 +276,7 @@ export default async function handler(req, res) {
       });
     }
 
-    // Один запуск публикации в сутки по Киеву.
+    // Защита от повторной публикации за один день.
     const dailyKey = `daily-air-summary:published:${today}`;
     const lock = await redis(
       `/set/${encodeURIComponent(dailyKey)}/${encodeURIComponent(report.id)}?EX=172800&NX`
@@ -269,7 +319,6 @@ export default async function handler(req, res) {
     const result = await sent.json();
 
     if (!sent.ok || !result.ok) {
-      // Разрешаем повторную попытку, если Telegram отклонил публикацию.
       await redis(`/del/${encodeURIComponent(dailyKey)}`);
       throw new Error("Telegram image publication failed");
     }
