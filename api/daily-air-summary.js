@@ -3,13 +3,15 @@ import sharp from "sharp";
 
 export default async function handler(req, res) {
   if (req.method !== "GET") {
-    return res.status(405).json({ success: false });
+    return res.status(405).json({ success: false, error: "Method not allowed" });
   }
 
   const secret = process.env.CRON_SECRET;
   if (!secret || req.headers.authorization !== `Bearer ${secret}`) {
     return res.status(401).json({ success: false, error: "Unauthorized" });
   }
+
+  const testMode = req.query?.test === "1";
 
   const token = process.env.TELEGRAM_BOT_TOKEN;
   const channel = process.env.TELEGRAM_CHANNEL_ID;
@@ -20,7 +22,40 @@ export default async function handler(req, res) {
     return res.status(500).json({ success: false, error: "Missing settings" });
   }
 
+  const kyivDate = (date = new Date()) => {
+    const parts = new Intl.DateTimeFormat("en-CA", {
+      timeZone: "Europe/Kyiv",
+      year: "numeric",
+      month: "2-digit",
+      day: "2-digit"
+    }).formatToParts(date);
+
+    const get = type => parts.find(p => p.type === type)?.value;
+    return `${get("year")}-${get("month")}-${get("day")}`;
+  };
+
+  const escapeHtml = value =>
+    String(value).replace(/[&<>"']/g, char => ({
+      "&": "&amp;",
+      "<": "&lt;",
+      ">": "&gt;",
+      '"': "&quot;",
+      "'": "&#39;"
+    }[char]));
+
+  const redis = async path => {
+    const response = await fetch(`${redisUrl}${path}`, {
+      headers: { Authorization: `Bearer ${redisToken}` },
+      signal: AbortSignal.timeout(10000)
+    });
+
+    if (!response.ok) throw new Error("Redis request failed");
+    return response.json();
+  };
+
   try {
+    const today = kyivDate();
+
     const source = await fetch("https://t.me/s/kpszsu", {
       headers: { "User-Agent": "Mozilla/5.0" },
       signal: AbortSignal.timeout(15000)
@@ -34,6 +69,7 @@ export default async function handler(req, res) {
     function decode(value) {
       return value
         .replace(/<br\s*\/?>/gi, "\n")
+        .replace(/<\/div>/gi, "\n")
         .replace(/<[^>]*>/g, "")
         .replace(/&nbsp;/g, " ")
         .replace(/&amp;/g, "&")
@@ -55,19 +91,22 @@ export default async function handler(req, res) {
       if (!id || !time || !body) continue;
 
       const published = new Date(time[1]);
-      const age = Date.now() - published.getTime();
+      if (!Number.isFinite(published.getTime())) continue;
 
-      if (!Number.isFinite(age) || age < 0 || age > 36 * 60 * 60 * 1000) {
-        continue;
-      }
+      // Берём только официальные сводки, опубликованные сегодня по Киеву.
+      if (kyivDate(published) !== today) continue;
 
       const text = decode(body[1]).trim();
-      const headline = text.split("\n").map(x => x.trim()).find(Boolean);
+      const lines = text.split("\n").map(x => x.trim()).filter(Boolean);
+
+      const headline = lines.find(line =>
+        /ЗБИТО\s*\/\s*ПОДАВЛЕНО/i.test(line)
+      );
 
       if (!headline) continue;
 
       const match = headline.match(
-        /ЗБИТО\s*\/\s*ПОДАВЛЕНО\s+(\d+)\s+(.+)/i
+        /(?:⚡️?\s*)?ЗБИТО\s*\/\s*ПОДАВЛЕНО\s+(\d+)\s+(.+)/i
       );
 
       if (!match) continue;
@@ -88,29 +127,8 @@ export default async function handler(req, res) {
       return res.status(200).json({
         success: true,
         published: false,
-        reason: "No fresh official summary"
-      });
-    }
-
-    const redisKey = `daily-air-summary:${report.id}`;
-
-    const check = await fetch(
-      `${redisUrl}/get/${encodeURIComponent(redisKey)}`,
-      {
-        headers: { Authorization: `Bearer ${redisToken}` },
-        signal: AbortSignal.timeout(10000)
-      }
-    );
-
-    if (!check.ok) throw new Error("Redis check failed");
-
-    const saved = await check.json();
-
-    if (saved.result) {
-      return res.status(200).json({
-        success: true,
-        published: false,
-        reason: "Already published"
+        testMode,
+        reason: "No verified summary for today's Kyiv date"
       });
     }
 
@@ -120,15 +138,6 @@ export default async function handler(req, res) {
       month: "long",
       year: "numeric"
     }).format(report.published);
-
-    const safe = value =>
-      String(value).replace(/[&<>"']/g, char => ({
-        "&": "&amp;",
-        "<": "&lt;",
-        ">": "&gt;",
-        '"': "&quot;",
-        "'": "&apos;"
-      }[char]));
 
     const svg = `
     <svg width="1080" height="1350" viewBox="0 0 1080 1350"
@@ -150,16 +159,15 @@ export default async function handler(req, res) {
 
       <text x="540" y="105" text-anchor="middle"
         font-family="Arial" font-size="34" font-weight="bold"
-        fill="#ffffff">🇺🇦 УКРАЇНА NEWS</text>
+        fill="#ffffff">УКРАЇНА NEWS</text>
 
       <text x="540" y="190" text-anchor="middle"
         font-family="Arial" font-size="45" font-weight="bold"
         fill="#ffffff">ПІДСУМКИ ПОВІТРЯНОЇ АТАКИ</text>
 
       <text x="540" y="250" text-anchor="middle"
-        font-family="Arial" font-size="32" fill="#b9cce0">${safe(date)}</text>
+        font-family="Arial" font-size="32" fill="#b9cce0">${escapeHtml(date)}</text>
 
-      <!-- Силуэт Shahed, декоративная иллюстрация -->
       <g transform="translate(540 440)" fill="#d9e5f2" opacity=".92">
         <path d="M0,-150 L28,-25 L190,55 L190,82 L28,42
           L15,145 L65,185 L60,205 L0,180
@@ -175,14 +183,14 @@ export default async function handler(req, res) {
 
       <text x="540" y="890" text-anchor="middle"
         font-family="Arial" font-size="190" font-weight="bold"
-        fill="#ffffff">${safe(report.count)}</text>
+        fill="#ffffff">${escapeHtml(report.count)}</text>
 
       <rect x="110" y="950" width="860" height="8" rx="4"
         fill="url(#accent)"/>
 
       <text x="540" y="1040" text-anchor="middle"
-        font-family="Arial" font-size="42" font-weight="bold"
-        fill="#ffd447">${safe(report.category.toUpperCase())}</text>
+        font-family="Arial" font-size="38" font-weight="bold"
+        fill="#ffd447">${escapeHtml(report.category.toUpperCase())}</text>
 
       <text x="540" y="1160" text-anchor="middle"
         font-family="Arial" font-size="28" fill="#d9e5f2">
@@ -200,14 +208,42 @@ export default async function handler(req, res) {
       </text>
     </svg>`;
 
-    const image = await sharp(Buffer.from(svg))
-      .png()
-      .toBuffer();
+    const image = await sharp(Buffer.from(svg)).png().toBuffer();
+
+    // Тестовый режим: проверяем данные и изображение,
+    // но не отправляем ничего в Telegram и не меняем Redis.
+    if (testMode) {
+      return res.status(200).json({
+        success: true,
+        testMode: true,
+        published: false,
+        reason: "Test completed. Nothing was sent to Telegram.",
+        reportId: report.id,
+        date: today,
+        headline: report.headline,
+        imageBytes: image.length,
+        source: report.url
+      });
+    }
+
+    // Один запуск публикации в сутки по Киеву.
+    const dailyKey = `daily-air-summary:published:${today}`;
+    const lock = await redis(
+      `/set/${encodeURIComponent(dailyKey)}/${encodeURIComponent(report.id)}?EX=172800&NX`
+    );
+
+    if (lock.result !== "OK") {
+      return res.status(200).json({
+        success: true,
+        published: false,
+        reason: "Daily publication already attempted"
+      });
+    }
 
     const caption =
       `🇺🇦 <b>Підсумки повітряної атаки</b>\n` +
-      `📅 ${date}\n\n` +
-      `⚡️ ${safe(report.headline)}\n\n` +
+      `📅 ${escapeHtml(date)}\n\n` +
+      `⚡️ ${escapeHtml(report.headline)}\n\n` +
       `🔗 <a href="${report.url}">Офіційне джерело — Повітряні Сили ЗСУ</a>\n\n` +
       `Дотримуйтесь правил безпеки та сигналів повітряної тривоги.`;
 
@@ -233,23 +269,16 @@ export default async function handler(req, res) {
     const result = await sent.json();
 
     if (!sent.ok || !result.ok) {
+      // Разрешаем повторную попытку, если Telegram отклонил публикацию.
+      await redis(`/del/${encodeURIComponent(dailyKey)}`);
       throw new Error("Telegram image publication failed");
     }
-
-    const savedResult = await fetch(
-      `${redisUrl}/set/${encodeURIComponent(redisKey)}/1?EX=604800`,
-      {
-        headers: { Authorization: `Bearer ${redisToken}` },
-        signal: AbortSignal.timeout(10000)
-      }
-    );
-
-    if (!savedResult.ok) throw new Error("Redis save failed");
 
     return res.status(200).json({
       success: true,
       published: true,
-      reportId: report.id
+      reportId: report.id,
+      date: today
     });
 
   } catch (error) {
