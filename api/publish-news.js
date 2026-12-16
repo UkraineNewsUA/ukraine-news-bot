@@ -1,3 +1,4 @@
+
 export default async function handler(req, res) {
   if (req.method !== "GET") {
     return res.status(405).json({ error: "Method not allowed" });
@@ -19,43 +20,23 @@ export default async function handler(req, res) {
   }
 
   const feeds = [
-    {
-      name: "Укрінформ",
-      url: "https://www.ukrinform.ua/rss/block-lastnews",
-    },
-    {
-      name: "УНН",
-      url: "https://unn.ua/rss/news_uk.xml",
-    },
-    {
-      name: "Українська правда",
-      url: "https://www.pravda.com.ua/rss/view_mainnews/",
-    },
-    {
-      name: "Інтерфакс-Україна",
-      url: "https://interfax.com.ua/news/last.rss",
-    },
-    {
-      name: "РБК-Україна",
-      url: "https://www.rbc.ua/static/rss/all.ukr.rss.xml",
-    },
-    {
-      name: "Суспільне Новини",
-      url: "https://suspilne.media/rss/ukrnet.rss",
-    },
-    {
-      name: "Цензор.НЕТ",
-      url: "https://assets.censor.net/rss/censor.net/rss_uk_news.xml",
-    },
-    {
-      name: "BBC News Україна",
-      url: "https://feeds.bbci.co.uk/ukrainian/rss.xml",
-    },
-    {
-      name: "DW Українською",
-      url: "https://rss.dw.com/rdf/rss-ukr-all",
-    },
+    { name: "Укрінформ", url: "https://www.ukrinform.ua/rss/block-lastnews" },
+    { name: "УНН", url: "https://unn.ua/rss/news_uk.xml" },
+    { name: "Українська правда", url: "https://www.pravda.com.ua/rss/view_mainnews/" },
+    { name: "Інтерфакс-Україна", url: "https://interfax.com.ua/news/last.rss" },
+    { name: "РБК-Україна", url: "https://www.rbc.ua/static/rss/all.ukr.rss.xml" },
+    { name: "Суспільне Новини", url: "https://suspilne.media/rss/ukrnet.rss" },
+    { name: "Цензор.НЕТ", url: "https://assets.censor.net/rss/censor.net/rss_uk_news.xml" },
+    { name: "BBC News Україна", url: "https://feeds.bbci.co.uk/ukrainian/rss.xml" },
+    { name: "DW Українською", url: "https://rss.dw.com/rdf/rss-ukr-all" },
   ];
+
+  const NORMAL_QUEUE = "news:queue:normal";
+  const URGENT_QUEUE = "news:queue:urgent";
+  const LOCK_KEY = "news:publish:lock";
+  const NORMAL_INTERVAL = 20 * 60 * 1000;
+  const NEWS_MAX_AGE = 60 * 60 * 1000;
+  const LOCK_TOKEN = `${Date.now()}-${Math.random()}`;
 
   function decode(value = "") {
     return value
@@ -100,19 +81,12 @@ export default async function handler(req, res) {
       .replace(/\s+/g, " ")
       .trim();
 
-    if (!text) return "";
-
-    if (text.length <= maxLength) {
-      return text;
-    }
+    if (!text || text.length <= maxLength) return text;
 
     const shortened = text.slice(0, maxLength);
     const lastSpace = shortened.lastIndexOf(" ");
 
-    return (
-      shortened.slice(0, lastSpace > 0 ? lastSpace : maxLength).trim() +
-      "…"
-    );
+    return shortened.slice(0, lastSpace > 0 ? lastSpace : maxLength).trim() + "…";
   }
 
   function getTag(xml, tag) {
@@ -168,11 +142,7 @@ export default async function handler(req, res) {
       const type = getAttribute(tag, "type");
       const url = normalizeImageUrl(getAttribute(tag, "url"));
 
-      if (
-        url &&
-        ((type && type.toLowerCase().startsWith("image/")) ||
-          isImageUrl(url))
-      ) {
+      if (url && ((type && type.toLowerCase().startsWith("image/")) || isImageUrl(url))) {
         candidates.push(url);
       }
     }
@@ -200,7 +170,6 @@ export default async function handler(req, res) {
     for (const html of htmlFields) {
       for (const match of html.matchAll(/<img\b[^>]*>/gi)) {
         const tag = match[0];
-
         const url =
           normalizeImageUrl(getAttribute(tag, "src")) ||
           normalizeImageUrl(getAttribute(tag, "data-src"));
@@ -231,6 +200,10 @@ export default async function handler(req, res) {
     return result.result;
   }
 
+  function isUrgent(title) {
+    return /повітрян[а-яіїєґ]*\s+тривог|балістик|ракетн[а-яіїєґ]*\s+загроз|ракет[а-яіїєґ]*|дрон[а-яіїєґ]*|шахед|вибух[а-яіїєґ]*|обстріл[а-яіїєґ]*|удар[а-яіїєґ]*|загинул[а-яіїєґ]*|постраждал[а-яіїєґ]*|терміново|аварійн[а-яіїєґ]*\s+відключенн/i.test(title);
+  }
+
   async function sendTelegram(message, imageUrl = "") {
     if (imageUrl) {
       try {
@@ -238,9 +211,7 @@ export default async function handler(req, res) {
           `https://api.telegram.org/bot${token}/sendPhoto`,
           {
             method: "POST",
-            headers: {
-              "Content-Type": "application/json",
-            },
+            headers: { "Content-Type": "application/json" },
             body: JSON.stringify({
               chat_id: channel,
               photo: imageUrl,
@@ -256,7 +227,7 @@ export default async function handler(req, res) {
           return true;
         }
       } catch {
-        // Если фото не загрузилось, отправляем текст.
+        // При ошибке фотографии пробуем отправить текст.
       }
     }
 
@@ -264,9 +235,7 @@ export default async function handler(req, res) {
       `https://api.telegram.org/bot${token}/sendMessage`,
       {
         method: "POST",
-        headers: {
-          "Content-Type": "application/json",
-        },
+        headers: { "Content-Type": "application/json" },
         body: JSON.stringify({
           chat_id: channel,
           text: message,
@@ -285,7 +254,40 @@ export default async function handler(req, res) {
     return false;
   }
 
+  async function releaseLock() {
+    const script = `
+      if redis.call("GET", KEYS[1]) == ARGV[1] then
+        return redis.call("DEL", KEYS[1])
+      end
+      return 0
+    `;
+
+    await redis(["EVAL", script, "1", LOCK_KEY, LOCK_TOKEN]);
+  }
+
+  let lockAcquired = false;
+
   try {
+    const lockResult = await redis([
+      "SET",
+      LOCK_KEY,
+      LOCK_TOKEN,
+      "NX",
+      "EX",
+      "110",
+    ]);
+
+    if (lockResult !== "OK") {
+      return res.status(200).json({
+        success: true,
+        message: "Another news check is already running.",
+      });
+    }
+
+    lockAcquired = true;
+
+    const initialized = await redis(["GET", "news:initialized"]);
+
     const feedResults = await Promise.allSettled(
       feeds.map(async (feed) => {
         const response = await fetch(feed.url);
@@ -295,7 +297,6 @@ export default async function handler(req, res) {
         }
 
         const xml = await response.text();
-
         const entries = [
           ...xml.matchAll(/<item\b[^>]*>([\s\S]*?)<\/item>/gi),
         ];
@@ -332,8 +333,6 @@ export default async function handler(req, res) {
       throw new Error("All RSS feeds failed");
     }
 
-    const initialized = await redis(["GET", "news:initialized"]);
-
     if (!initialized) {
       if (failedFeeds > 0) {
         return res.status(503).json({
@@ -347,33 +346,22 @@ export default async function handler(req, res) {
       const existingLinks = [
         ...new Set(
           successfulFeeds
-            .filter(
-              (item) =>
-                item.link.startsWith("https://") && item.title
-            )
+            .filter((item) => item.link.startsWith("https://") && item.title)
             .map((item) => item.link)
         ),
       ];
 
       for (const link of existingLinks) {
-        const key = "published:" + encodeURIComponent(link);
-
         await redis([
           "SET",
-          key,
+          "published:" + encodeURIComponent(link),
           "1",
           "EX",
           "2592000",
         ]);
       }
 
-      await redis([
-        "SET",
-        "news:initialized",
-        "1",
-        "EX",
-        "2592000",
-      ]);
+      await redis(["SET", "news:initialized", "1", "EX", "2592000"]);
 
       return res.status(200).json({
         success: true,
@@ -385,7 +373,7 @@ export default async function handler(req, res) {
     }
 
     const now = Date.now();
-    const cutoff = now - 15 * 60 * 1000;
+    const cutoff = now - NEWS_MAX_AGE;
 
     const news = successfulFeeds
       .filter((item) => {
@@ -401,69 +389,135 @@ export default async function handler(req, res) {
       })
       .sort(
         (a, b) =>
-          new Date(a.date).getTime() -
-          new Date(b.date).getTime()
+          new Date(a.date).getTime() - new Date(b.date).getTime()
       );
 
-    let published = 0;
-    let withPhotos = 0;
-    let withoutPhotos = 0;
+    let addedToQueue = 0;
     let duplicates = 0;
-    let errors = 0;
 
     for (const item of news) {
-      const key = "published:" + encodeURIComponent(item.link);
+      const encodedLink = encodeURIComponent(item.link);
+      const publishedKey = "published:" + encodedLink;
+      const queuedKey = "queued:" + encodedLink;
 
-      const exists = await redis(["EXISTS", key]);
+      const alreadyPublished = await redis(["EXISTS", publishedKey]);
+      const alreadyQueued = await redis(["EXISTS", queuedKey]);
 
-      if (Number(exists) > 0) {
+      if (Number(alreadyPublished) > 0 || Number(alreadyQueued) > 0) {
         duplicates++;
         continue;
       }
 
-      const title = item.title.slice(0, 220);
-      const summary = makeSummary(item.description, 600);
+      const publishedAt = new Date(item.date).getTime();
 
-      const parts = [
-        `<b>${escapeHtml(title)}</b>`,
-        summary ? escapeHtml(summary) : "",
-        "УКРАЇНА 🇺🇦 NEWS",
-      ].filter(Boolean);
+      const queueItem = JSON.stringify({
+        ...item,
+        queuedAt: now,
+      });
 
-      const message = parts.join("\n\n");
+      const queueName = isUrgent(item.title)
+        ? URGENT_QUEUE
+        : NORMAL_QUEUE;
 
-      try {
-        const photoSent = await sendTelegram(message, item.image);
+      await redis(["ZADD", queueName, String(publishedAt), queueItem]);
+      await redis(["SET", queuedKey, "1", "EX", "2592000"]);
 
-        await redis([
-          "SET",
-          key,
-          "1",
-          "EX",
-          "2592000",
-        ]);
+      addedToQueue++;
+    }
 
-        published++;
+    const urgentItems = await redis(["ZRANGE", URGENT_QUEUE, "0", "0"]);
+    const normalItems = await redis(["ZRANGE", NORMAL_QUEUE, "0", "0"]);
 
-        if (photoSent) {
-          withPhotos++;
-        } else {
-          withoutPhotos++;
-        }
-      } catch {
-        errors++;
+    let selectedQueue = null;
+    let selectedItem = null;
+    let urgent = false;
+
+    if (Array.isArray(urgentItems) && urgentItems.length > 0) {
+      selectedQueue = URGENT_QUEUE;
+      selectedItem = urgentItems[0];
+      urgent = true;
+    } else if (Array.isArray(normalItems) && normalItems.length > 0) {
+      const lastNormal = Number(
+        (await redis(["GET", "news:last_normal_published"])) || 0
+      );
+
+      if (now - lastNormal >= NORMAL_INTERVAL) {
+        selectedQueue = NORMAL_QUEUE;
+        selectedItem = normalItems[0];
       }
     }
+
+    if (!selectedItem) {
+      const normalCount = await redis(["ZCARD", NORMAL_QUEUE]);
+      const urgentCount = await redis(["ZCARD", URGENT_QUEUE]);
+
+      return res.status(200).json({
+        success: true,
+        checked: successfulFeeds.length,
+        freshNews: news.length,
+        addedToQueue,
+        published: 0,
+        normalQueue: Number(normalCount),
+        urgentQueue: Number(urgentCount),
+        duplicates,
+        failedFeeds,
+        message: "No news is due for publication.",
+      });
+    }
+
+    const item = JSON.parse(selectedItem);
+    const title = item.title.slice(0, 220);
+    const summary = makeSummary(item.description, 600);
+
+    const message = [
+      `<b>${escapeHtml(title)}</b>`,
+      summary ? escapeHtml(summary) : "",
+      "УКРАЇНА 🇺🇦 NEWS",
+    ]
+      .filter(Boolean)
+      .join("\n\n");
+
+    const photoSent = await sendTelegram(message, item.image);
+
+    await redis([
+      "SET",
+      "published:" + encodeURIComponent(item.link),
+      "1",
+      "EX",
+      "2592000",
+    ]);
+
+    await redis([
+      "DEL",
+      "queued:" + encodeURIComponent(item.link),
+    ]);
+
+    await redis(["ZREM", selectedQueue, selectedItem]);
+
+    if (!urgent) {
+      await redis([
+        "SET",
+        "news:last_normal_published",
+        String(Date.now()),
+        "EX",
+        "2592000",
+      ]);
+    }
+
+    const normalCount = await redis(["ZCARD", NORMAL_QUEUE]);
+    const urgentCount = await redis(["ZCARD", URGENT_QUEUE]);
 
     return res.status(200).json({
       success: true,
       checked: successfulFeeds.length,
       freshNews: news.length,
-      published,
-      withPhotos,
-      withoutPhotos,
+      addedToQueue,
+      published: 1,
+      urgent,
+      withPhoto: photoSent,
+      normalQueue: Number(normalCount),
+      urgentQueue: Number(urgentCount),
       duplicates,
-      errors,
       failedFeeds,
     });
   } catch (error) {
@@ -471,5 +525,13 @@ export default async function handler(req, res) {
       success: false,
       error: error.message,
     });
+  } finally {
+    if (lockAcquired) {
+      try {
+        await releaseLock();
+      } catch {
+        // Истечение срока блокировки защитит от зависшего lock.
+      }
+    }
   }
 }
