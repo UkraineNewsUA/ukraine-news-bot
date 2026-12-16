@@ -391,8 +391,8 @@ export default async function handler(req, res) {
         .slice(0, 900);
 
       const message =
-        `🇺🇦 <b>${safeTitle}</b>\n\n` +
-        `🇺🇦 УКРАЇНА NEWS`;
+        `<b>${safeTitle}</b>\n\n` +
+        `УКРАЇНА 🇺🇦 NEWS`;
 
       try {
         const photoSent = await sendTelegram(message, item.image);
