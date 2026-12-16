@@ -175,7 +175,7 @@ export default async function handler(req, res) {
     }
 
     const now = Date.now();
-    const cutoff = now - 2 * 60 * 60 * 1000;
+   const cutoff = now - 15 * 60 * 1000;
 
     const news = successfulFeeds
       .filter((item) => {
