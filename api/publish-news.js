@@ -1,3 +1,4 @@
+
 export default async function handler(req, res) {
   if (req.method !== "GET") {
     return res.status(405).json({ error: "Method not allowed" });
@@ -262,14 +263,9 @@ export default async function handler(req, res) {
         .replace(/>/g, "&gt;")
         .slice(0, 900);
 
-      const safeLink = item.link
-        .replace(/&/g, "&amp;")
-        .replace(/"/g, "&quot;");
-
       const message =
         `🇺🇦 <b>${safeTitle}</b>\n\n` +
-        `📰 ${item.source}\n` +
-        `🔗 <a href="${safeLink}">Читати новину</a>`;
+        `🇺🇦 УКРАЇНА NEWS`;
 
       try {
         await sendTelegram(message);
