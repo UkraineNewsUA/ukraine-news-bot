@@ -63,6 +63,7 @@ export default async function handler(req, res) {
       .replace(/&amp;/g, "&")
       .replace(/&quot;/g, '"')
       .replace(/&#39;|&apos;/g, "'")
+      .replace(/&nbsp;/gi, " ")
       .replace(/&lt;/g, "<")
       .replace(/&gt;/g, ">")
       .replace(/&#(\d+);/g, (_, n) => {
@@ -82,6 +83,36 @@ export default async function handler(req, res) {
       .replace(/<[^>]*>/g, " ")
       .replace(/\s+/g, " ")
       .trim();
+  }
+
+  function escapeHtml(value = "") {
+    return String(value)
+      .replace(/&/g, "&amp;")
+      .replace(/</g, "&lt;")
+      .replace(/>/g, "&gt;")
+      .replace(/"/g, "&quot;")
+      .replace(/'/g, "&#39;");
+  }
+
+  function makeSummary(value = "", maxLength = 600) {
+    const text = clean(value)
+      .replace(/https?:\/\/\S+/gi, "")
+      .replace(/\s+/g, " ")
+      .trim();
+
+    if (!text) return "";
+
+    if (text.length <= maxLength) {
+      return text;
+    }
+
+    const shortened = text.slice(0, maxLength);
+    const lastSpace = shortened.lastIndexOf(" ");
+
+    return (
+      shortened.slice(0, lastSpace > 0 ? lastSpace : maxLength).trim() +
+      "…"
+    );
   }
 
   function getTag(xml, tag) {
@@ -272,9 +303,15 @@ export default async function handler(req, res) {
         return entries.map((entry) => {
           const item = entry[1];
 
+          const description =
+            getTag(item, "description") ||
+            getTag(item, "content:encoded") ||
+            getTag(item, "summary");
+
           return {
             source: feed.name,
             title: clean(getTag(item, "title")),
+            description: clean(description),
             link: clean(getTag(item, "link")),
             date: getTag(item, "pubDate") || getTag(item, "dc:date"),
             image: getImage(item),
@@ -384,15 +421,16 @@ export default async function handler(req, res) {
         continue;
       }
 
-      const safeTitle = item.title
-        .replace(/&/g, "&amp;")
-        .replace(/</g, "&lt;")
-        .replace(/>/g, "&gt;")
-        .slice(0, 900);
+      const title = item.title.slice(0, 220);
+      const summary = makeSummary(item.description, 600);
 
-      const message =
-        `<b>${safeTitle}</b>\n\n` +
-        `УКРАЇНА 🇺🇦 NEWS`;
+      const parts = [
+        `<b>${escapeHtml(title)}</b>`,
+        summary ? escapeHtml(summary) : "",
+        "УКРАЇНА 🇺🇦 NEWS",
+      ].filter(Boolean);
+
+      const message = parts.join("\n\n");
 
       try {
         const photoSent = await sendTelegram(message, item.image);
