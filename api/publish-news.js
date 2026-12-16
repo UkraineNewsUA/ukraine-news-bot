@@ -1,4 +1,3 @@
-
 export default async function handler(req, res) {
   if (req.method !== "GET") {
     return res.status(405).json({ error: "Method not allowed" });
@@ -29,10 +28,6 @@ export default async function handler(req, res) {
       url: "https://unn.ua/rss/news_uk.xml",
     },
     {
-      name: "Суспільне",
-      url: "https://suspilne.media/rss/all.rss",
-    },
-    {
       name: "Українська правда",
       url: "https://www.pravda.com.ua/rss/view_mainnews/",
     },
@@ -54,12 +49,14 @@ export default async function handler(req, res) {
       .replace(/&#39;|&apos;/g, "'")
       .replace(/&lt;/g, "<")
       .replace(/&gt;/g, ">")
-      .replace(/&#(\d+);/g, (_, n) =>
-        String.fromCodePoint(Number(n))
-      )
-      .replace(/&#x([0-9a-f]+);/gi, (_, n) =>
-        String.fromCodePoint(parseInt(n, 16))
-      );
+      .replace(/&#(\d+);/g, (_, n) => {
+        const code = Number(n);
+        return code <= 0x10ffff ? String.fromCodePoint(code) : "";
+      })
+      .replace(/&#x([0-9a-f]+);/gi, (_, n) => {
+        const code = parseInt(n, 16);
+        return code <= 0x10ffff ? String.fromCodePoint(code) : "";
+      });
   }
 
   function clean(value = "") {
@@ -77,6 +74,7 @@ export default async function handler(req, res) {
       `<${safeTag}\\b[^>]*>([\\s\\S]*?)<\\/${safeTag}>`,
       "i"
     );
+
     const match = xml.match(pattern);
     return match ? decode(match[1]).trim() : "";
   }
@@ -120,9 +118,7 @@ export default async function handler(req, res) {
     const result = await response.json();
 
     if (!response.ok || !result.ok) {
-      throw new Error(
-        result.description || "Telegram send failed"
-      );
+      throw new Error(result.description || "Telegram send failed");
     }
   }
 
@@ -138,25 +134,19 @@ export default async function handler(req, res) {
         const xml = await response.text();
 
         const entries = [
-          ...xml.matchAll(
-            /<item\b[^>]*>([\s\S]*?)<\/item>/gi
-          ),
+          ...xml.matchAll(/<item\b[^>]*>([\s\S]*?)<\/item>/gi),
         ];
 
         return entries.map((entry) => {
           const item = entry[1];
 
-          const title = clean(getTag(item, "title"));
-          const link = clean(getTag(item, "link"));
-          const date =
-            getTag(item, "pubDate") ||
-            getTag(item, "dc:date");
-
           return {
             source: feed.name,
-            title,
-            link,
-            date,
+            title: clean(getTag(item, "title")),
+            link: clean(getTag(item, "link")),
+            date:
+              getTag(item, "pubDate") ||
+              getTag(item, "dc:date"),
           };
         });
       })
@@ -166,16 +156,73 @@ export default async function handler(req, res) {
       .filter((result) => result.status === "fulfilled")
       .flatMap((result) => result.value);
 
-    const failedFeeds = feedResults
-      .filter((result) => result.status === "rejected")
-      .length;
+    const failedFeeds = feedResults.filter(
+      (result) => result.status === "rejected"
+    ).length;
 
     if (successfulFeeds.length === 0) {
       throw new Error("All RSS feeds failed");
     }
 
+    // ПЕРВЫЙ ЗАПУСК:
+    // Запоминаем старые новости, но ничего не публикуем.
+    const initialized = await redis(["GET", "news:initialized"]);
+
+    if (!initialized) {
+      if (failedFeeds > 0) {
+        return res.status(503).json({
+          success: false,
+          initialized: false,
+          message: "Some RSS feeds are unavailable. Retry later.",
+          failedFeeds,
+        });
+      }
+
+      const existingLinks = [
+        ...new Set(
+          successfulFeeds
+            .filter(
+              (item) =>
+                item.link.startsWith("https://") &&
+                item.title
+            )
+            .map((item) => item.link)
+        ),
+      ];
+
+      for (const link of existingLinks) {
+        const key = "published:" + encodeURIComponent(link);
+
+        await redis([
+          "SET",
+          key,
+          "1",
+          "EX",
+          "2592000",
+        ]);
+      }
+
+      await redis([
+        "SET",
+        "news:initialized",
+        "1",
+        "EX",
+        "2592000",
+      ]);
+
+      return res.status(200).json({
+        success: true,
+        initialized: true,
+        published: 0,
+        savedAsAlreadySeen: existingLinks.length,
+        message: "Initial setup complete. No old news was published.",
+      });
+    }
+
+    // ПОСЛЕ ПЕРВОГО ЗАПУСКА:
+    // Берём новости только за последние 15 минут.
     const now = Date.now();
-   const cutoff = now - 15 * 60 * 1000;
+    const cutoff = now - 15 * 60 * 1000;
 
     const news = successfulFeeds
       .filter((item) => {
@@ -183,7 +230,7 @@ export default async function handler(req, res) {
 
         return (
           item.title &&
-          item.link.startsWith("http") &&
+          item.link.startsWith("https://") &&
           Number.isFinite(publishedAt) &&
           publishedAt >= cutoff &&
           publishedAt <= now + 5 * 60 * 1000
@@ -200,8 +247,7 @@ export default async function handler(req, res) {
     let errors = 0;
 
     for (const item of news) {
-      const key =
-        "published:" + encodeURIComponent(item.link);
+      const key = "published:" + encodeURIComponent(item.link);
 
       const exists = await redis(["EXISTS", key]);
 
@@ -216,7 +262,9 @@ export default async function handler(req, res) {
         .replace(/>/g, "&gt;")
         .slice(0, 900);
 
-      const safeLink = item.link.replace(/&/g, "&amp;");
+      const safeLink = item.link
+        .replace(/&/g, "&amp;")
+        .replace(/"/g, "&quot;");
 
       const message =
         `🇺🇦 <b>${safeTitle}</b>\n\n` +
