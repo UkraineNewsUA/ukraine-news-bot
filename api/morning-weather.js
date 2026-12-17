@@ -1,15 +1,7 @@
 // Morning forecast for Ukraine NEWS. MET Norway, CC BY 4.0; adapted to Ukrainian.
 // Source: https://docs.api.met.no/doc/locationforecast/datamodel.html
 const ZONE = "Europe/Kyiv";
-const LOCATIONS = [
-  { name: "Київ", lat: 50.4503, lon: 30.5245 },
-  { name: "Буча", lat: 50.5478, lon: 30.2217 },
-  { name: "Вишгород", lat: 50.5831, lon: 30.4856 },
-  { name: "Бровари", lat: 50.5181, lon: 30.8067 },
-  { name: "Бориспіль", lat: 50.3527, lon: 30.9550 },
-  { name: "Біла Церква", lat: 49.8004, lon: 30.1285 },
-  { name: "Фастів", lat: 50.0767, lon: 29.9177 },
-];
+const LOCATION = { name: "Київ", lat: 50.4503, lon: 30.5245 };
 const localParts = new Intl.DateTimeFormat("en-CA", {
   timeZone: ZONE, year: "numeric", month: "2-digit", day: "2-digit",
   hour: "2-digit", minute: "2-digit", hourCycle: "h23"
@@ -46,30 +38,16 @@ function forecastAt(series, day, hour) {
   const details = entry?.data?.instant?.details;
   if (!Number.isFinite(details?.air_temperature)) throw Error("Forecast hour unavailable");
   const period = entry.data.next_1_hours || entry.data.next_6_hours;
-  return { temperature: details.air_temperature, wind: details.wind_speed, conditions: weather(period?.summary?.symbol_code) };
+  return { temperature: details.air_temperature, conditions: weather(period?.summary?.symbol_code) };
 }
-function formatMessage(day, forecasts) {
-  const k = forecasts[0];
-  const cityLines = [
+function formatMessage(day, k) {
+  return [
+    "🌤 <b>Погода в Києві</b>",
+    `📅 ${dateLabel(day)}`,
+    "",
     `🌅 08:00 — ${temperature(k.morning.temperature)}, ${k.morning.conditions}`,
     `☀️ 14:00 — ${temperature(k.day.temperature)}, ${k.day.conditions}`,
     `🌙 20:00 — ${temperature(k.evening.temperature)}, ${k.evening.conditions}`,
-  ];
-  if (Number.isFinite(k.day.wind)) cityLines.push(`💨 Вітер о 14:00 — ${Math.round(k.day.wind)} м/с`);
-  const regions = forecasts.slice(1).filter(Boolean).map(x =>
-    `• ${x.name}: ${temperature(x.morning.temperature)} → ${temperature(x.day.temperature)}, ${x.day.conditions}`);
-  const absent = LOCATIONS.filter((_,i)=>!forecasts[i]).map(x=>x.name);
-  return [
-    "🌤 <b>Погода в Києві та області</b>",
-    `📅 ${dateLabel(day)}`,
-    "",
-    "<b>Київ</b>",
-    ...cityLines,
-    "",
-    "<b>Київська область</b>",
-    "08:00 → 14:00, погодні умови о 14:00",
-    ...regions,
-    ...(absent.length ? ["", `Дані тимчасово відсутні: ${absent.join(", ")}.`] : []),
     "",
     'Джерело: <a href="https://api.met.no/">MET Norway</a> · <a href="https://creativecommons.org/licenses/by/4.0/">CC BY 4.0</a> (адаптовано).'
   ].join("\n");
@@ -97,7 +75,7 @@ export default async function handler(req,res) {
     const day=testMode && now.hour>=8 ? nextDate(now.day) : now.day;
     const publishKey=`morning-weather:published:${day}`;
     if(!testMode && await redis("GET",publishKey)) return res.status(200).json({success:true,published:false,reason:"Already published",date:day});
-    const getForecast=async (location,i)=>{
+    const getForecast=async (location)=>{
       const url=`https://api.met.no/weatherapi/locationforecast/2.0/compact?lat=${location.lat.toFixed(4)}&lon=${location.lon.toFixed(4)}`;
       const cacheKey=`morning-weather:met:v1:${location.lat.toFixed(4)}:${location.lon.toFixed(4)}`;
       let series;
@@ -117,18 +95,16 @@ export default async function handler(req,res) {
         const ttl=Number.isFinite(expires) ? Math.max(60,Math.ceil((expires-Date.now())/1000)) : maxAge ? Math.max(60,Number(maxAge[1])) : 1800;
         await redis("SET",cacheKey,JSON.stringify(series),"EX",String(ttl));
       }
-      const f={name:location.name,morning:forecastAt(series,day,8),day:forecastAt(series,day,14)};
-      if(i===0) f.evening=forecastAt(series,day,20);
-      return f;
+      return { morning: forecastAt(series,day,8), day: forecastAt(series,day,14), evening: forecastAt(series,day,20) };
     };
-    const results=await Promise.allSettled(LOCATIONS.map(getForecast));
-    const forecasts=results.map((r,i)=>{
-      if(r.status==="fulfilled")return r.value;
-      console.warn(`Forecast unavailable for ${LOCATIONS[i].name}: ${r.reason?.message||"unknown"}`);
-      return null;
-    });
-    if(!forecasts[0] || forecasts.slice(1).filter(Boolean).length<3) return res.status(200).json({success:true,published:false,testMode,date:day,reason:"Incomplete forecast; publication skipped"});
-    const message=formatMessage(day,forecasts);
+    let forecast;
+    try {
+      forecast = await getForecast(LOCATION);
+    } catch (error) {
+      console.warn("Forecast unavailable for Kyiv:", error.message);
+      return res.status(200).json({success:true,published:false,testMode,date:day,reason:"Incomplete forecast; publication skipped"});
+    }
+    const message=formatMessage(day,forecast);
     if(testMode) return res.status(200).json({success:true,published:false,testMode:true,date:day,message});
     const locked=await redis("SET",publishKey,"attempted","NX","EX","172800");
     if(locked!=="OK")return res.status(200).json({success:true,published:false,reason:"Already attempted",date:day});
