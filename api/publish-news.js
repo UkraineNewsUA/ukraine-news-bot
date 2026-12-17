@@ -359,7 +359,9 @@ export default async function handler(req, res) {
       return riskPrefix.test(prefix) || preparationPrefix.test(prefix);
     });
     const safetyAppeal = /не\s+ігноруйте\s+(?:сигнали\s+)?повітрян[а-яіїєґ]+\s+тривог|(?:прямуйте|перейдіть|негайно\s+йдіть|спускайтеся)\s+(?:до|в|у)\s+(?:найближч[а-яіїєґ]+\s+)?укритт|закликаємо[^.!?;]{0,90}реагувати[^.!?;]{0,45}повітрян[а-яіїєґ]+\s+тривог/iu.test(text);
-    return massRisk && safetyAppeal;
+    // Near-future wording is a relevance signal only; it is never reprinted.
+    const nearFuture = /(?:найближч|наступн)[а-яіїєґ]+\s+(?:\d{1,3}\s+)?(?:годин[а-яіїєґ]*|діб|дн[а-яіїєґ]*|доб[а-яіїєґ]*|час[а-яіїєґ]*)|(?:протягом|упродовж)\s+\d{1,3}\s+годин[а-яіїєґ]*/iu.test(text);
+    return massRisk && safetyAppeal && nearFuture;
   }
 
   async function readPublicWarningSource(source, now) {
