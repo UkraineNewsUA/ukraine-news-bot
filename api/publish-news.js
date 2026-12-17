@@ -36,7 +36,8 @@ export default async function handler(req, res) {
   const LOCK_KEY = "news:publish:lock";
   const STORY_INDEX = "news:stories:recent";
 
-  const NORMAL_INTERVAL = 20 * 60 * 1000;
+  const NEWS_INTERVAL = 25 * 60 * 1000;
+  const LAST_NEWS_KEY = "news:last_published";
   const NEWS_MAX_AGE = 60 * 60 * 1000;
   const STORY_MAX_AGE = 48 * 60 * 60 * 1000;
 
@@ -559,16 +560,18 @@ export default async function handler(req, res) {
     let selectedItem = null;
     let urgent = false;
 
-    if (Array.isArray(urgentItems) && urgentItems.length > 0) {
-      selectedQueue = URGENT_QUEUE;
-      selectedItem = urgentItems[0];
-      urgent = true;
-    } else if (Array.isArray(normalItems) && normalItems.length > 0) {
-      const lastNormal = Number(
-        (await redis(["GET", "news:last_normal_published"])) || 0
-      );
-
-      if (now - lastNormal >= NORMAL_INTERVAL) {
+    // The 5-minute collection schedule stays unchanged; both news queues
+    // share one publication cooldown. Urgent news still has priority.
+    const lastNews = Math.max(
+      Number((await redis(["GET", LAST_NEWS_KEY])) || 0),
+      Number((await redis(["GET", "news:last_normal_published"])) || 0)
+    );
+    if (Date.now() - lastNews >= NEWS_INTERVAL) {
+      if (Array.isArray(urgentItems) && urgentItems.length > 0) {
+        selectedQueue = URGENT_QUEUE;
+        selectedItem = urgentItems[0];
+        urgent = true;
+      } else if (Array.isArray(normalItems) && normalItems.length > 0) {
         selectedQueue = NORMAL_QUEUE;
         selectedItem = normalItems[0];
       }
@@ -606,6 +609,9 @@ export default async function handler(req, res) {
       .join("\n\n");
 
     const photoSent = await sendTelegram(message, item.image);
+
+    // Record the successful send for both normal and urgent articles.
+    await redis(["SET", LAST_NEWS_KEY, String(Date.now()), "EX", "2592000"]);
 
     await redis([
       "SET",
