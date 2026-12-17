@@ -237,7 +237,13 @@ export default async function handler(req, res) {
       return res.status(200).json({ success: true, published: false, reason: "Original daily publication was not recorded" });
     }
 
-    const source = await fetch("https://t.me/s/kpszsu", {
+    // A replay uses the archived message window containing the original post.
+    const savedId = Number(originalReportId);
+    if (replayMode && (!Number.isSafeInteger(savedId) || savedId <= 0 || savedId >= Number.MAX_SAFE_INTEGER)) {
+      return res.status(200).json({ success: true, published: false, reason: "Invalid original report ID" });
+    }
+    const sourceUrl = replayMode ? `https://t.me/s/kpszsu?before=${savedId + 1}` : "https://t.me/s/kpszsu";
+    const source = await fetch(sourceUrl, {
       headers: { "User-Agent": "Mozilla/5.0" },
       signal: AbortSignal.timeout(15000)
     });
@@ -308,7 +314,7 @@ export default async function handler(req, res) {
         success: true,
         published: false,
         testMode,
-        reason: "No verified summary for today's Kyiv date"
+        reason: replayMode ? "Original report not found in official archive" : "No verified summary for today's Kyiv date"
       });
     }
 
