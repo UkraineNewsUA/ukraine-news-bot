@@ -225,6 +225,17 @@ export default async function handler(req, res) {
 
   try {
     const today = kyivDate();
+    const dailyKey = `daily-air-summary:published:${today}`;
+    // A single, authenticated repair of the original December 17 publication only.
+    const replayRequested = req.query?.republish !== undefined;
+    const replayMode = replayRequested && req.query.republish === "2026-12-17" && today === "2026-12-17";
+    if (replayRequested && !replayMode) {
+      return res.status(200).json({ success: true, published: false, reason: "One-time republication is not available for this date" });
+    }
+    const originalReportId = replayMode ? (await redis(`/get/${encodeURIComponent(dailyKey)}`)).result : null;
+    if (replayMode && !originalReportId) {
+      return res.status(200).json({ success: true, published: false, reason: "Original daily publication was not recorded" });
+    }
 
     const source = await fetch("https://t.me/s/kpszsu", {
       headers: { "User-Agent": "Mozilla/5.0" },
@@ -259,6 +270,7 @@ export default async function handler(req, res) {
       );
 
       if (!id || !time || !body) continue;
+      if (replayMode && id[1] !== String(originalReportId)) continue;
 
       const published = new Date(time[1]);
       if (!Number.isFinite(published.getTime())) continue;
@@ -414,16 +426,16 @@ export default async function handler(req, res) {
     }
 
     // Защита от повторной публикации за один день.
-    const dailyKey = `daily-air-summary:published:${today}`;
+    const publicationKey = replayMode ? `daily-air-summary:repair:${today}:${report.id}` : dailyKey;
     const lock = await redis(
-      `/set/${encodeURIComponent(dailyKey)}/${encodeURIComponent(report.id)}?EX=172800&NX`
+      `/set/${encodeURIComponent(publicationKey)}/${encodeURIComponent(report.id)}?EX=172800&NX`
     );
 
     if (lock.result !== "OK") {
       return res.status(200).json({
         success: true,
         published: false,
-        reason: "Daily publication already attempted"
+        reason: replayMode ? "One-time republication already attempted" : "Daily publication already attempted"
       });
     }
 
@@ -456,13 +468,15 @@ export default async function handler(req, res) {
     const result = await sent.json();
 
     if (!sent.ok || !result.ok) {
-      await redis(`/del/${encodeURIComponent(dailyKey)}`);
+      await redis(`/del/${encodeURIComponent(publicationKey)}`);
       throw new Error("Telegram image publication failed");
     }
 
     return res.status(200).json({
       success: true,
       published: true,
+      republished: replayMode,
+      messageId: result.result?.message_id ?? null,
       reportId: report.id,
       date: today
     });
