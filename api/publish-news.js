@@ -335,9 +335,100 @@ export default async function handler(req, res) {
     await redis(["EVAL", script, "1", LOCK_KEY, LOCK_TOKEN]);
   }
 
+
+  // Public civilian advisories only; never copy operational details or forecasts.
+  const PUBLIC_WARNING_MAX_AGE = 15 * 60 * 1000;
+  const PUBLIC_WARNING_LAST = "news:public_warning:last_source_time";
+  const PUBLIC_WARNING_SENT = "news:public_warning:last_sent";
+  const PUBLIC_WARNING_INTERVAL = 2 * 60 * 60 * 1000;
+  const WARNING_SOURCES = [
+    { username: "diukraine", name: "ГУР МО України" },
+    { username: "kpszsu", name: "Повітряні Сили ЗС України" },
+  ];
+
+  function isPublicWarning(body) {
+    const text = clean(body).toLowerCase();
+    // Explicit forward-looking warning plus direct civilian safety instruction.
+    // Skip corrections, reports quoting rumours, and disproven claims.
+    if (/(фейк|спростув|спростов|дезінформац|неправдив|не підтвердж|не відповідає дійсності|безпідстав|чутк|поширю(?:ють|ється|ютьcя)|не існує загроз|немає загроз|не очікується|загроз[аи] немає|загроз[аи] відсутн|відсутня загроза|після масован|внаслідок масован)/iu.test(text)) return false;
+    const massRisk = /(?:загроз[а-яіїєґ]*|ризик[а-яіїєґ]*|можлив[а-яіїєґ]*|ймовірн[а-яіїєґ]*|імовірн[а-яіїєґ]*)\s+(?:(?:нов|чергов|повторн)[а-яіїєґ]+\s+)?масован[а-яіїєґ]+\s+(?:(?:повітрян|ракетн|комбінован)[а-яіїєґ]*\s+)?(?:атак|удар|обстріл)[а-яіїєґ]*/iu.test(text);
+    const safetyAppeal = /не\s+ігноруйте\s+(?:сигнали\s+)?повітрян[а-яіїєґ]+\s+тривог|(?:прямуйте|перейдіть|негайно\s+йдіть|спускайтеся)\s+(?:до|в|у)\s+(?:найближч[а-яіїєґ]+\s+)?укритт|закликаємо[^.!?;]{0,90}реагувати[^.!?;]{0,45}повітрян[а-яіїєґ]+\s+тривог/iu.test(text);
+    return massRisk && safetyAppeal;
+  }
+
+  async function readPublicWarningSource(source, now) {
+    const response = await fetch("https://t.me/s/" + source.username, {
+      headers: { "User-Agent": "Mozilla/5.0", Accept: "text/html" },
+      signal: AbortSignal.timeout(7000),
+    });
+    if (!response.ok) throw new Error("Official channel unavailable");
+    const html = await response.text();
+    const chunks = html.split('<div class="tgme_widget_message_wrap');
+    if (chunks.length < 2) throw new Error("Official channel HTML unavailable");
+    const results = [];
+    for (const chunk of chunks.slice(1)) {
+      if (/tgme_widget_message_forwarded_from|tgme_widget_message_reply|<blockquote\b/i.test(chunk)) continue;
+      const post = chunk.match(/data-post="([a-zA-Z0-9_]+)\/(\d+)"/);
+      const date = chunk.match(/<time[^>]*datetime="([^"]+)"/);
+      const body = chunk.match(/<div class="tgme_widget_message_text[^"]*"[^>]*>([\s\S]*?)<\/div>/);
+      if (!post || post[1].toLowerCase() !== source.username || !date || !body) continue;
+      const timestamp = Date.parse(date[1]);
+      if (!Number.isFinite(timestamp) || timestamp > now || now - timestamp > PUBLIC_WARNING_MAX_AGE) continue;
+      if (!isPublicWarning(body[1])) continue;
+      results.push({
+        name: source.name,
+        timestamp,
+        link: "https://t.me/" + source.username + "/" + post[2],
+      });
+    }
+    return results;
+  }
+
+  async function readPublicWarnings() {
+    const now = Date.now();
+    const results = await Promise.allSettled(WARNING_SOURCES.map(source => readPublicWarningSource(source, now)));
+    const candidates = results.filter(r => r.status === "fulfilled").flatMap(r => r.value)
+      .sort((a, b) => b.timestamp - a.timestamp);
+    return {
+      candidates,
+      sourcesAvailable: results.filter(r => r.status === "fulfilled").length,
+    };
+  }
+
+  async function publishPublicWarning(candidates) {
+    const lastSent = Number((await redis(["GET", PUBLIC_WARNING_SENT])) || 0);
+    if (Date.now() - lastSent < PUBLIC_WARNING_INTERVAL) return false;
+    const lastTimestamp = Number((await redis(["GET", PUBLIC_WARNING_LAST])) || 0);
+    for (const candidate of candidates) {
+      if (candidate.timestamp <= lastTimestamp || Date.now() - candidate.timestamp > PUBLIC_WARNING_MAX_AGE) continue;
+      const key = "published:" + encodeURIComponent(candidate.link);
+      if (Number(await redis(["EXISTS", key])) > 0) continue;
+      // Deliberately fixed, cautious Ukrainian wording; never relay raw message text.
+      const message = [
+        "❗️ <b>ЕКСТРЕНА НОВИНА</b>",
+        "В офіційному повідомленні " + escapeHtml(candidate.name) + " йдеться про загрозу масованої повітряної атаки.",
+        "Стежте за офіційними повідомленнями. За сигналу повітряної тривоги негайно прямуйте в укриття.",
+        "Це застереження, а не підтвердження початку атаки.",
+        '<a href="' + escapeHtml(candidate.link) + '">Офіційне джерело</a>',
+        "УКРАЇНА 🇺🇦 NEWS",
+      ].join("\n\n");
+      await sendTelegram(message);
+      await redis(["SET", PUBLIC_WARNING_SENT, String(Date.now()), "EX", "2592000"]);
+      await redis(["SET", key, "1", "EX", "2592000"]);
+      await redis(["SET", PUBLIC_WARNING_LAST, String(candidate.timestamp), "EX", "2592000"]);
+      return true;
+    }
+    return false;
+  }
+
   let lockAcquired = false;
 
   try {
+    // Authenticated diagnostics; never publishes or changes state.
+    if (req.query?.testWarnings === "1") {
+      const { candidates, sourcesAvailable } = await readPublicWarnings();
+      return res.status(200).json({ success: true, test: true, sourcesAvailable, sourcesConfigured: WARNING_SOURCES.length, qualifyingWarnings: candidates.length, published: false });
+    }
     const lockResult = await redis([
       "SET",
       LOCK_KEY,
@@ -357,6 +448,18 @@ export default async function handler(req, res) {
     lockAcquired = true;
 
     const initialized = await redis(["GET", "news:initialized"]);
+
+    // An official public warning is exempt from the ordinary news cooldown.
+    // An unavailable public channel must not stop the regular RSS pipeline.
+    if (initialized) {
+      const { candidates, sourcesAvailable } = await readPublicWarnings();
+      if (candidates.length && await publishPublicWarning(candidates)) {
+        return res.status(200).json({
+          success: true, published: 1, urgent: true, publicWarning: true,
+          officialSourcesAvailable: sourcesAvailable,
+        });
+      }
+    }
 
     const feedResults = await Promise.allSettled(
       feeds.map(async (feed) => {
