@@ -1,5 +1,6 @@
 
 const NEPTUN_URL = "https://neptun.in.ua/api/v1/alerts";
+const NEPTUN_THREATS_URL = "https://neptun.in.ua/api/v1/threats";
 
 const STATE_KEY = "neptun:kyiv:alerts:state";
 const LOCK_KEY = "neptun:kyiv:alerts:lock";
@@ -74,37 +75,94 @@ function getAlertStatus(data) {
   };
 }
 
-function makeMessage(previous, current) {
+// Colors describe the reported threat type, not a lower/higher official alert level.
+// Only active, high-confidence non-advisory categories are used. No tracking,
+// coordinates, trajectories, specific models or other operational data are published.
+const THREAT_ORDER = ["ballistic", "uav", "missile"];
+const emptyTypes = () => ({ city: [], region: [] });
+function threatArea(region) {
+  const name = normalize(region).replace(/\s+/g, " ");
+  if (["київська область", "київська обл.", "київщина"].includes(name)) return "region";
+  if (["київ", "м. київ", "м.київ", "місто київ", "київ (місто)", "київ (м.)"].includes(name)) return "city";
+  return null;
+}
+function getThreatTypes(data, alerts) {
+  if (!data || !Array.isArray(data.threats)) throw Error("Invalid NEPTUN threats response");
+  const snapshotTime = Date.parse(data.serverTime);
+  if (!Number.isFinite(snapshotTime) || Math.abs(Date.now() - snapshotTime) > 180000) {
+    throw Error("Threat snapshot is not fresh");
+  }
+  const types = emptyTypes();
+  for (const event of data.threats) {
+    if (!event || event.status !== "active" || event.confidenceLevel !== "high" || event.advisory === true) continue;
+    if (!THREAT_ORDER.includes(event.type)) continue;
+    const area = threatArea(event.region);
+    if (area && alerts[area] && !types[area].includes(event.type)) types[area].push(event.type);
+  }
+  for (const key of ["city", "region"]) types[key] = THREAT_ORDER.filter(t => types[key].includes(t));
+  return types;
+}
+async function readThreatTypes(alerts) {
+  if (!alerts.city && !alerts.region) return emptyTypes();
+  try {
+    const response = await fetch(NEPTUN_THREATS_URL, {
+      headers: { Accept: "application/json" }, signal: AbortSignal.timeout(7000),
+    });
+    if (!response.ok) throw Error(`NEPTUN threats HTTP ${response.status}`);
+    return getThreatTypes(await response.json(), alerts);
+  } catch (error) {
+    console.warn("NEPTUN threat types unavailable:", error.message);
+    // Loss of classification cannot end/suppress the official alert.
+    return null;
+  }
+}
+const LOCATIONS = {
+  city: { heading: "Київ", where: "у Києві" },
+  region: { heading: "Київська область", where: "у Київській області" },
+};
+function typeLine(area, type, started) {
+  const location = LOCATIONS[area];
+  const typeText = ({
+    ballistic: "🔴 Балістична загроза",
+    uav: "🟡 Загроза БпЛА",
+    missile: "⚠️ Ракетна загроза",
+  })[type];
+  return `${typeText} — ${location.heading}.${started ? " Повітряна тривога!" : ""} (За даними NEPTUN)`;
+}
+function transition(previous, current, types) {
   const changes = [];
-
-  if (previous.city !== current.city) {
-    changes.push(
-      current.city
-        ? "🔴 Повітряна тривога у Києві!"
-        : "🟢 Відбій повітряної тривоги у Києві."
-    );
+  const next = { city: current.city, region: current.region, notifiedTypes: emptyTypes() };
+  for (const area of ["city", "region"]) {
+    const location = LOCATIONS[area];
+    if (!current[area]) {
+      if (previous[area]) changes.push(`🟢 Відбій повітряної тривоги ${location.where}.`);
+      continue;
+    }
+    const before = previous[area] && Array.isArray(previous.notifiedTypes?.[area])
+      ? previous.notifiedTypes[area].filter(t => THREAT_ORDER.includes(t)) : [];
+    const now = types?.[area] || [];
+    const additions = now.filter(t => !before.includes(t));
+    if (!previous[area] && additions.length === 0) {
+      changes.push(`⚠️ Повітряна тривога ${location.where}! Тип загрози не уточнено.`);
+    }
+    additions.forEach(t => changes.push(typeLine(area, t, !previous[area])));
+    // One notification per category for each uninterrupted official alert.
+    // Never announce all-clear just because the threat feed becomes empty.
+    next.notifiedTypes[area] = THREAT_ORDER.filter(t => before.includes(t) || now.includes(t));
   }
-
-  if (previous.region !== current.region) {
-    changes.push(
-      current.region
-        ? "🔴 Повітряна тривога у Київській області!"
-        : "🟢 Відбій повітряної тривоги у Київській області."
-    );
-  }
-
-  if (!changes.length) return null;
-
-  return [
+  if (!changes.length) return { message: null, next };
+  const hasActive = current.city || current.region;
+  const message = [
     "🚨 <b>УВАГА! УКРАЇНА NEWS</b>",
     "",
     ...changes,
     "",
-    "⚠️ NEPTUN — інформаційне джерело, не офіційна система оповіщення.",
-    "Орієнтуйтеся на офіційні сигнали та повітряні тривоги.",
-    "",
+    ...(hasActive ? ["За активної тривоги негайно прямуйте в укриття. Не чекайте уточнення типу загрози."] : []),
+    "NEPTUN — інформаційне джерело, не офіційна система оповіщення.",
+    "Орієнтуйтеся на офіційні сигнали.",
     'Дані: <a href="https://neptun.in.ua/">NEPTUN</a>',
   ].join("\n");
+  return { message, next };
 }
 
 async function sendTelegram(message) {
@@ -167,6 +225,7 @@ export default async function handler(req, res) {
   try {
     const response = await fetch(NEPTUN_URL, {
       headers: { Accept: "application/json" },
+      signal: AbortSignal.timeout(7000),
     });
 
     if (!response.ok) {
@@ -175,13 +234,16 @@ export default async function handler(req, res) {
 
     const data = await response.json();
     const current = getAlertStatus(data);
+    const types = await readThreatTypes(current);
 
     // Діагностика без запису стану та публікації.
-    if (req.query.test === "1") {
+    if (req.query?.test === "1") {
       return res.status(200).json({
         success: true,
         test: true,
         current,
+        threatTypesAvailable: types !== null,
+        threatTypes: types,
         source: "NEPTUN",
       });
     }
@@ -212,7 +274,7 @@ export default async function handler(req, res) {
       await redis([
         "SET",
         STATE_KEY,
-        JSON.stringify(current),
+        JSON.stringify({ ...current, notifiedTypes: types || emptyTypes() }),
       ]);
 
       return res.status(200).json({
@@ -238,7 +300,7 @@ export default async function handler(req, res) {
       throw new Error("Некоректний збережений стан тривог");
     }
 
-    const message = makeMessage(previous, current);
+    const { message, next } = transition(previous, current, types);
 
     if (message) {
       await sendTelegram(message);
@@ -248,12 +310,14 @@ export default async function handler(req, res) {
     await redis([
       "SET",
       STATE_KEY,
-      JSON.stringify(current),
+      JSON.stringify(next),
     ]);
 
     return res.status(200).json({
       success: true,
       current,
+      threatTypesAvailable: types !== null,
+      threatTypes: types,
       previous,
       published: Boolean(message),
     });
