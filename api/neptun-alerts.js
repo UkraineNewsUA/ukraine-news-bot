@@ -156,10 +156,18 @@ function transition(previous, current, types) {
   }
   if (!changes.length) return { message: null, next };
   const hasActive = current.city || current.region;
+  const hasClear = (previous.city && !current.city) || (previous.region && !current.region);
+  // A partial all-clear must never attach an unqualified shelter instruction.
+  // Explicitly identify the still-active area; a complete all-clear has no shelter instruction.
+  const safetyLine = !hasActive ? null : hasClear
+    ? (current.city
+      ? "⚠️ У Києві тривога триває — прямуйте в укриття."
+      : "⚠️ У Київській області тривога триває — прямуйте в укриття.")
+    : "Негайно прямуйте в укриття.";
   const message = [
     ...changes,
     "",
-    ...(hasActive ? ["Негайно прямуйте в укриття."] : []),
+    ...(safetyLine ? [safetyLine] : []),
     'Дані: <a href="https://neptun.in.ua/">NEPTUN</a> (не замінює офіційні сигнали).',
   ].join("\n");
   return { message, next };
