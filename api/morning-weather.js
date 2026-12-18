@@ -1,4 +1,3 @@
-import { recordPersonalPost } from "../lib/personal-news.mjs";
 // Morning forecast for Ukraine NEWS. MET Norway, CC BY 4.0; adapted to Ukrainian.
 // Source: https://docs.api.met.no/doc/locationforecast/datamodel.html
 const ZONE = "Europe/Kyiv";
@@ -54,6 +53,7 @@ function formatMessage(day, k) {
   ].join("\n");
 }
 export default async function handler(req,res) {
+  const personal = await import("../lib/personal-news.mjs").catch(() => null);
   if(req.method !== "GET") return res.status(405).json({success:false,error:"Method not allowed"});
   const secret=process.env.CRON_SECRET;
   if(!secret || req.headers.authorization !== `Bearer ${secret}`) return res.status(401).json({success:false,error:"Unauthorized"});
@@ -116,7 +116,7 @@ export default async function handler(req,res) {
     });
     const result=await response.json();
     if(!response.ok || !result.ok){await redis("DEL",publishKey);throw Error("Telegram publication rejected")}
-    await recordPersonalPost(result.result, ["weather"], "city");
+    await personal?.recordPersonalPost(result.result, ["weather"], "city");
     return res.status(200).json({success:true,published:true,date:day,messageId:result.result?.message_id??null});
   } catch(error) {
     console.error("Morning weather:",error.message);

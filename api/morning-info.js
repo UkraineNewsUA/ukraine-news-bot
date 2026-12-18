@@ -1,5 +1,5 @@
-import { recordPersonalPost } from "../lib/personal-news.mjs";
 export default async function handler(req, res) {
+  const personal = await import("../lib/personal-news.mjs").catch(() => null);
   if (req.method !== "GET") {
     return res.status(405).json({ success: false, error: "Method not allowed" });
   }
@@ -84,7 +84,7 @@ export default async function handler(req, res) {
     });
     const result = await response.json();
     if (!response.ok || !result.ok) throw new Error(result.description || "Telegram send failed");
-    await recordPersonalPost(result.result, topics, topics.includes("weather") ? "both" : null);
+    await personal?.recordPersonalPost(result.result, topics, topics.includes("weather") ? "both" : null);
   }
 
   const weatherDescription = code => {

@@ -1,6 +1,6 @@
-import { recordPersonalPost } from "../lib/personal-news.mjs";
 
 export default async function handler(req, res) {
+  const personal = await import("../lib/personal-news.mjs").catch(() => null);
   if (req.method !== "GET") {
     return res.status(405).json({ error: "Method not allowed" });
   }
@@ -153,7 +153,7 @@ export default async function handler(req, res) {
       "172800",
     ]);
 
-    await recordPersonalPost(telegramResult.result, ["power"]);
+    await personal?.recordPersonalPost(telegramResult.result, ["power"]);
     await redis(["DEL", lockKey]);
 
     return res.status(200).json({

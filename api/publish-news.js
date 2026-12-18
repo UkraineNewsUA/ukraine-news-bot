@@ -1,4 +1,3 @@
-import { classifyNews, newsRegion, servicePersonalInput, servicePersonalDelivery, recordPersonalPost } from "../lib/personal-news.mjs";
 export default async function handler(req, res) {
   if (req.method !== "GET") {
     return res.status(405).json({ error: "Method not allowed" });
@@ -19,6 +18,7 @@ export default async function handler(req, res) {
     return res.status(500).json({ error: "Settings missing" });
   }
 
+  const personal = await import("../lib/personal-news.mjs").catch(() => null);
   const feeds = [
     { name: "Укрінформ", url: "https://www.ukrinform.ua/rss/block-lastnews" },
     { name: "УНН", url: "https://unn.ua/rss/news_uk.xml" },
@@ -294,7 +294,7 @@ export default async function handler(req, res) {
         const photoResult = await photoResponse.json();
 
         if (photoResponse.ok && photoResult.ok) {
-          if (personalTopics.length) await recordPersonalPost(photoResult.result, personalTopics, region, headline);
+          if (personalTopics.length) await personal?.recordPersonalPost(photoResult.result, personalTopics, region, headline);
           return true;
         }
       } catch {
@@ -322,7 +322,7 @@ export default async function handler(req, res) {
       throw new Error(result.description || "Telegram send failed");
     }
 
-    if (personalTopics.length) await recordPersonalPost(result.result, personalTopics, region, headline);
+    if (personalTopics.length) await personal?.recordPersonalPost(result.result, personalTopics, region, headline);
     return false;
   }
 
@@ -441,8 +441,8 @@ export default async function handler(req, res) {
     }
     // Personal settings and delivery are bounded, independent of channel publication.
     // Do not run on diagnostics or preview deployments. No user receives messages without opt-in.
-    if (process.env.VERCEL_ENV === "production") {
-      await Promise.allSettled([servicePersonalInput(), servicePersonalDelivery()]);
+    if (personal && process.env.VERCEL_ENV === "production") {
+      await Promise.allSettled([personal.servicePersonalInput(), personal.servicePersonalDelivery()]);
     }
     const lockResult = await redis([
       "SET",
@@ -742,7 +742,7 @@ export default async function handler(req, res) {
       .filter(Boolean)
       .join("\n\n");
 
-    const photoSent = await sendTelegram(message, item.image, classifyNews(item.title, item.description), newsRegion(item.title), item.title);
+    const photoSent = await sendTelegram(message, item.image, personal?.classifyNews(item.title, item.description) || [], personal?.newsRegion(item.title) || null, item.title);
 
     // Record the successful send for both normal and urgent articles.
     await redis(["SET", LAST_NEWS_KEY, String(Date.now()), "EX", "2592000"]);

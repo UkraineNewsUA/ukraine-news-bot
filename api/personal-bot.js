@@ -1,6 +1,7 @@
-import { checkWebhookSecret, publicPersonalInfo, processUpdate, servicePersonalDelivery, servicePersonalInput } from "../lib/personal-news.mjs";
-
 export default async function handler(req,res) {
+  let personal;
+  try {personal=await import("../lib/personal-news.mjs");} catch {return res.status(503).json({success:false,error:"Personal module unavailable"});}
+  const { checkWebhookSecret, publicPersonalInfo, processUpdate, servicePersonalDelivery, servicePersonalInput }=personal;
   res.setHeader("Cache-Control","no-store");
   if(req.method==="GET"){
     // Public liveness check: no subscriber details, secrets, or state changes.
