@@ -78,3 +78,23 @@ test('clear region while city stays active does not announce city all-clear', ()
   assert.doesNotMatch(r.message,/Київ та область|Відбій повітряної тривоги — Київ\./);
   assert.equal(r.next.city,true);
 });
+
+test('partial city all-clear scopes shelter instruction to active region', () => {
+  const r = transition({city:true,region:true,notifiedTypes:blank},{city:false,region:true},blank);
+  assert.match(r.message,/Відбій повітряної тривоги — Київ\./);
+  assert.match(r.message,/У Київській області тривога триває — прямуйте в укриття\./);
+  assert.doesNotMatch(r.message,/\nНегайно прямуйте в укриття\./);
+});
+test('partial regional all-clear scopes shelter instruction to active city', () => {
+  const r = transition({city:true,region:true,notifiedTypes:blank},{city:true,region:false},blank);
+  assert.match(r.message,/Відбій повітряної тривоги — Київська область\./);
+  assert.match(r.message,/У Києві тривога триває — прямуйте в укриття\./);
+  assert.doesNotMatch(r.message,/\nНегайно прямуйте в укриття\./);
+});
+test('mixed onset and clear names the remaining active zone', () => {
+  const r = transition({city:true,region:false,notifiedTypes:blank},{city:false,region:true},blank);
+  assert.match(r.message,/Відбій повітряної тривоги — Київ\./);
+  assert.match(r.message,/Повітряна тривога — Київська область!/);
+  assert.match(r.message,/У Київській області тривога триває — прямуйте в укриття\./);
+  assert.doesNotMatch(r.message,/\nНегайно прямуйте в укриття\./);
+});
