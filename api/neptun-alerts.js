@@ -161,8 +161,8 @@ function transition(previous, current, types) {
   // Explicitly identify the still-active area; a complete all-clear has no shelter instruction.
   const safetyLine = !hasActive ? null : hasClear
     ? (current.city
-      ? "⚠️ У Києві тривога триває — прямуйте в укриття."
-      : "⚠️ У Київській області тривога триває — прямуйте в укриття.")
+      ? `⚠️ У Києві тривога триває — ${previous.city ? "залишайтеся в укритті" : "прямуйте в укриття"}.`
+      : `⚠️ У Київській області тривога триває — ${previous.region ? "залишайтеся в укритті" : "прямуйте в укриття"}.`)
     : "Негайно прямуйте в укриття.";
   const message = [
     ...changes,
