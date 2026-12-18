@@ -131,11 +131,15 @@ function typeLine(area, type, started) {
 }
 function transition(previous, current, types) {
   const changes = [];
+  // Combine the presentation only when both previously active areas are now clear.
+  // Never infer an all-clear for one area from the state of the other.
+  const bothCleared = previous.city && previous.region && !current.city && !current.region;
+  if (bothCleared) changes.push('🟢 <b>Відбій повітряної тривоги — Київ та область!</b>');
   const next = { city: current.city, region: current.region, notifiedTypes: emptyTypes() };
   for (const area of ["city", "region"]) {
     const location = LOCATIONS[area];
     if (!current[area]) {
-      if (previous[area]) changes.push(`🟢 <b>Відбій повітряної тривоги — ${location.heading}.</b>`);
+      if (previous[area] && !bothCleared) changes.push(`🟢 <b>Відбій повітряної тривоги — ${location.heading}.</b>`);
       continue;
     }
     const before = previous[area] && Array.isArray(previous.notifiedTypes?.[area])

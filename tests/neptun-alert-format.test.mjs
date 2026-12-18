@@ -53,3 +53,28 @@ test('category other than requested yellow/red remains distinctly labelled', () 
   assert.match(r.message,/⚠️ Ракетна загроза/);
   assert.doesNotMatch(r.message,/🔴|🟡/);
 });
+
+test('simultaneous verified all-clear is one combined line', () => {
+  const r = transition({city:true,region:true,notifiedTypes:blank},{city:false,region:false},blank);
+  assert.match(r.message,/🟢 <b>Відбій повітряної тривоги — Київ та область!<\/b>/);
+  assert.equal((r.message.match(/Відбій повітряної тривоги/g) || []).length,1);
+  assert.doesNotMatch(r.message,/прямуйте в укриття/);
+  assert.deepEqual(r.next,inactive);
+});
+test('staggered all-clears remain independent with no false combined all-clear', () => {
+  const start = {city:true,region:true,notifiedTypes:blank};
+  const first = transition(start,{city:false,region:true},blank);
+  assert.match(first.message,/Відбій повітряної тривоги — Київ\./);
+  assert.doesNotMatch(first.message,/Київ та область|Відбій повітряної тривоги — Київська область/);
+  assert.equal(first.next.region,true);
+  const second = transition(first.next,{city:false,region:false},blank);
+  assert.match(second.message,/Відбій повітряної тривоги — Київська область\./);
+  assert.doesNotMatch(second.message,/Київ та область/);
+  assert.deepEqual(second.next,inactive);
+});
+test('clear region while city stays active does not announce city all-clear', () => {
+  const r = transition({city:true,region:true,notifiedTypes:blank},{city:true,region:false},blank);
+  assert.match(r.message,/Відбій повітряної тривоги — Київська область\./);
+  assert.doesNotMatch(r.message,/Київ та область|Відбій повітряної тривоги — Київ\./);
+  assert.equal(r.next.city,true);
+});
