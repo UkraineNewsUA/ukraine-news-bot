@@ -43,7 +43,7 @@ test('official all-clear resets type for next distinct alert', () => {
   const a = transition(inactive,{city:true,region:false},{city:['uav'],region:[]});
   const b = transition(a.next,{city:false,region:false},blank);
   assert.match(b.message,/🟢 <b>Відбій повітряної тривоги — Київ/);
-  assert.doesNotMatch(b.message,/прямуйте в укриття/);
+  assert.doesNotMatch(b.message,/укритт/);
   assert.match(b.message,source);
   const c = transition(b.next,{city:true,region:false},{city:['uav'],region:[]});
   assert.match(c.message,/🟡 Загроза БпЛА/);
@@ -58,7 +58,7 @@ test('simultaneous verified all-clear is one combined line', () => {
   const r = transition({city:true,region:true,notifiedTypes:blank},{city:false,region:false},blank);
   assert.match(r.message,/🟢 <b>Відбій повітряної тривоги — Київ та область!<\/b>/);
   assert.equal((r.message.match(/Відбій повітряної тривоги/g) || []).length,1);
-  assert.doesNotMatch(r.message,/прямуйте в укриття/);
+  assert.doesNotMatch(r.message,/укритт/);
   assert.deepEqual(r.next,inactive);
 });
 test('staggered all-clears remain independent with no false combined all-clear', () => {
@@ -82,13 +82,13 @@ test('clear region while city stays active does not announce city all-clear', ()
 test('partial city all-clear scopes shelter instruction to active region', () => {
   const r = transition({city:true,region:true,notifiedTypes:blank},{city:false,region:true},blank);
   assert.match(r.message,/Відбій повітряної тривоги — Київ\./);
-  assert.match(r.message,/У Київській області тривога триває — прямуйте в укриття\./);
+  assert.match(r.message,/У Київській області тривога триває — залишайтеся в укритті\./);
   assert.doesNotMatch(r.message,/\nНегайно прямуйте в укриття\./);
 });
 test('partial regional all-clear scopes shelter instruction to active city', () => {
   const r = transition({city:true,region:true,notifiedTypes:blank},{city:true,region:false},blank);
   assert.match(r.message,/Відбій повітряної тривоги — Київська область\./);
-  assert.match(r.message,/У Києві тривога триває — прямуйте в укриття\./);
+  assert.match(r.message,/У Києві тривога триває — залишайтеся в укритті\./);
   assert.doesNotMatch(r.message,/\nНегайно прямуйте в укриття\./);
 });
 test('mixed onset and clear names the remaining active zone', () => {
@@ -97,4 +97,15 @@ test('mixed onset and clear names the remaining active zone', () => {
   assert.match(r.message,/Повітряна тривога — Київська область!/);
   assert.match(r.message,/У Київській області тривога триває — прямуйте в укриття\./);
   assert.doesNotMatch(r.message,/\nНегайно прямуйте в укриття\./);
+});
+
+test('new city onset during regional clear uses go-to-shelter wording', () => {
+  const r = transition({city:false,region:true,notifiedTypes:blank},{city:true,region:false},blank);
+  assert.match(r.message,/У Києві тривога триває — прямуйте в укриття\./);
+  assert.doesNotMatch(r.message,/залишайтеся/);
+});
+test('second all-clear after partial all-clear has no shelter instruction', () => {
+  const r = transition({city:false,region:true,notifiedTypes:blank},{city:false,region:false},blank);
+  assert.match(r.message,/Відбій повітряної тривоги/);
+  assert.doesNotMatch(r.message,/укритт/);
 });
