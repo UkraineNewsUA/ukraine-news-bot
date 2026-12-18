@@ -156,7 +156,7 @@ function transition(previous, current, types) {
     ...changes,
     "",
     ...(hasActive ? ["Негайно прямуйте в укриття."] : []),
-    'Дані: <a href="https://neptun.in.ua/">NEPTUN</a> (неофіційно). Орієнтуйтеся на офіційні сигнали.',
+    'Дані: <a href="https://neptun.in.ua/">NEPTUN</a> (не замінює офіційні сигнали).',
   ].join("\n");
   return { message, next };
 }
