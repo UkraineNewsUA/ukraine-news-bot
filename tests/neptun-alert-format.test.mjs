@@ -12,7 +12,8 @@ test('unclassified city onset immediately gets short message', () => {
   assert.match(r.message,/⚠️ <b>Повітряна тривога — Київ!<\/b>/);
   assert.match(r.message,/Негайно прямуйте в укриття/);
   assert.match(r.message,source);
-  assert.match(r.message,/неофіційно/);
+  assert.match(r.message,/не замінює офіційні сигнали/);
+  assert.doesNotMatch(r.message,/Орієнтуйтеся/);
   assert.doesNotMatch(r.message,/тип загрози|не уточнено|УВАГА!/i);
   assert.deepEqual(r.next,{city:true,region:false,notifiedTypes:blank});
 });
