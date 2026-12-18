@@ -127,7 +127,7 @@ function typeLine(area, type, started) {
     uav: "🟡 Загроза БпЛА",
     missile: "⚠️ Ракетна загроза",
   })[type];
-  return `${typeText} — ${location.heading}.${started ? " Повітряна тривога!" : ""} (За даними NEPTUN)`;
+  return `<b>${typeText} — ${location.heading}.</b>${started ? " Повітряна тривога!" : ""}`;
 }
 function transition(previous, current, types) {
   const changes = [];
@@ -135,7 +135,7 @@ function transition(previous, current, types) {
   for (const area of ["city", "region"]) {
     const location = LOCATIONS[area];
     if (!current[area]) {
-      if (previous[area]) changes.push(`🟢 Відбій повітряної тривоги ${location.where}.`);
+      if (previous[area]) changes.push(`🟢 <b>Відбій повітряної тривоги — ${location.heading}.</b>`);
       continue;
     }
     const before = previous[area] && Array.isArray(previous.notifiedTypes?.[area])
@@ -143,7 +143,7 @@ function transition(previous, current, types) {
     const now = types?.[area] || [];
     const additions = now.filter(t => !before.includes(t));
     if (!previous[area] && additions.length === 0) {
-      changes.push(`⚠️ Повітряна тривога ${location.where}! Тип загрози не уточнено.`);
+      changes.push(`⚠️ <b>Повітряна тривога — ${location.heading}!</b>`);
     }
     additions.forEach(t => changes.push(typeLine(area, t, !previous[area])));
     // One notification per category for each uninterrupted official alert.
@@ -153,14 +153,10 @@ function transition(previous, current, types) {
   if (!changes.length) return { message: null, next };
   const hasActive = current.city || current.region;
   const message = [
-    "🚨 <b>УВАГА! УКРАЇНА NEWS</b>",
-    "",
     ...changes,
     "",
-    ...(hasActive ? ["За активної тривоги негайно прямуйте в укриття. Не чекайте уточнення типу загрози."] : []),
-    "NEPTUN — інформаційне джерело, не офіційна система оповіщення.",
-    "Орієнтуйтеся на офіційні сигнали.",
-    'Дані: <a href="https://neptun.in.ua/">NEPTUN</a>',
+    ...(hasActive ? ["Негайно прямуйте в укриття."] : []),
+    'Дані: <a href="https://neptun.in.ua/">NEPTUN</a> (неофіційно). Орієнтуйтеся на офіційні сигнали.',
   ].join("\n");
   return { message, next };
 }
