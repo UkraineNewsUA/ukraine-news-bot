@@ -1,5 +1,3 @@
-import { publishEditorial } from "../lib/editorial-publisher.mjs";
-
 export default async function handler(req, res) {
   if (req.method !== "GET") {
     return res.status(405).json({ error: "Method not allowed" });
@@ -693,13 +691,20 @@ export default async function handler(req, res) {
       const normalCount = await redis(["ZCARD", NORMAL_QUEUE]);
       const urgentCount = await redis(["ZCARD", URGENT_QUEUE]);
 
-      const editorial = await publishEditorial({
-        config: process.env.AI_EDITORIAL_CONFIG,
-        redis,
-        sendTelegram,
-        lastNews,
-        urgentCount: Number(urgentCount),
-      });
+      let editorial = { status: "unavailable" };
+      try {
+        const { publishEditorial } = await import("../lib/editorial-publisher.mjs");
+        editorial = await publishEditorial({
+          config: process.env.AI_EDITORIAL_CONFIG,
+          redis,
+          sendTelegram,
+          lastNews,
+          urgentCount: Number(urgentCount),
+        });
+      } catch {
+        // Optional editorial support must never break normal news handling.
+        console.warn("AI_EDITORIAL_MODULE_UNAVAILABLE");
+      }
 
       return res.status(200).json({
         success: true,
