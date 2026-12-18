@@ -1,0 +1,25 @@
+import test from "node:test";
+import assert from "node:assert/strict";
+import {publishEditorial, validateCandidate, kyivDay, readEditorialCandidate} from "../lib/editorial-publisher.mjs";
+
+const now=Date.parse("2026-12-18T11:00:00Z");
+const candidate={enabled:true,approved:true,day:kyivDay(now).day,id:"ED-001-test",category:"city_services",title:"Корисна інформація для киян",body:"Перевіряйте оновлення міських сервісів на офіційному сайті міста.",sources:["https://kyivcity.gov.ua/news/"],approvedAt:new Date(now-60000).toISOString()};
+function scenario(options={}) {
+  const values=new Map(), sends=[], logs=[];
+  const redis=async cmd=>{ if(cmd[0]==="EXISTS")return values.has(cmd[1])?1:0;if(cmd[0]==="EVAL"){const keys=cmd.slice(3,7);if(keys.some(k=>values.has(k)))return 0;for (const k of keys)values.set(k,cmd[7]);return 1;}if(cmd[0]==="SET"){values.set(cmd[1],cmd[2]);return "OK";}throw new Error("Unexpected command");};
+  const settings={config:"dummy",redis,sendTelegram:async text=>{sends.push(text);return false;},readCandidate:async()=>candidate,lastNews:now-12*60000,urgentCount:0,now,logger:{warn:(...x)=>logs.push(x),info:(...x)=>logs.push(x)},...options};
+  return {values,sends,logs,run:(overrides={})=>publishEditorial({...settings,...overrides})};
+}
+test("valid reviewed item",()=>assert.equal(validateCandidate(candidate,now).id,candidate.id));
+test("invalid date, pending, stale, and future items rejected",()=>{for(const x of [{day:"2026-12-17"},{approved:false},{enabled:false},{approvedAt:new Date(now-86400001).toISOString()},{approvedAt:new Date(now+1).toISOString()}])assert.equal(validateCandidate({...candidate,...x},now),null);});
+test("dangerous categories and sensitive operational topics rejected",()=>{assert.equal(validateCandidate({...candidate,category:"emergency"},now),null); assert.equal(validateCandidate({...candidate,body:"Непідтверджене повідомлення про ракетну загрозу на території міста."},now),null);});
+test("non-official, invalid and unauthorized links rejected",()=>{for(const source of ["http://kyivcity.gov.ua","https://kyivcity.gov.ua.example.com/","https://evil.test/","https://user@kyivcity.gov.ua/n"])assert.equal(validateCandidate({...candidate,sources:[source]},now),null);});
+test("no config, no urgent interruption and no out-of-window sends",async()=>{for(const v of [{config:null},{urgentCount:1},{now:Date.parse("2026-12-18T04:00:00Z")},{lastNews:now-60000},{lastNews:now-21*60000}]){const s=scenario(v);assert.equal((await s.run()).status,"skipped");assert.equal(s.sends.length,0);}});
+test("missing or disabled slot produces no send",async()=>{const s=scenario({readCandidate:async()=>({enabled:false})});assert.equal((await s.run()).status,"no-approved-candidate");assert.equal(s.sends.length,0);});
+test("successful text send once, with confirmed receipt",async()=>{const s=scenario();assert.equal((await s.run()).status,"sent");assert.equal((await s.run()).status,"daily-limit");assert.equal(s.sends.length,1);assert.ok(s.values.has("ai:editorial:sent:"+candidate.id));assert.ok(s.logs.some(x=>x[0]==="AI_EDITORIAL_SENT"));});
+test("concurrent runs send at most once",async()=>{const s=scenario();await Promise.all([s.run(),s.run(),s.run()]);assert.equal(s.sends.length,1);});
+test("uncertain Telegram response conservatively prevents same-day retry",async()=>{let attempts=0;const s=scenario({sendTelegram:async()=>{attempts++;throw new Error("network");}});assert.equal((await s.run()).status,"send-unconfirmed");assert.equal((await s.run()).status,"daily-limit");assert.equal(attempts,1);});
+test("published and queued direct source URLs are not reused",async()=>{const s=scenario();s.values.set("published:"+encodeURIComponent(candidate.sources[0]),"1");assert.equal((await s.run()).status,"source-duplicate");assert.equal(s.sends.length,0);});
+test("config and Redis errors fail closed without aborting regular news",async()=>{for(const options of [{readCandidate:async()=>{throw new Error("bad secret")}}, {redis:async()=>{throw new Error("redis")}}]){const s=scenario(options);assert.equal((await s.run()).status,"error");assert.equal(s.sends.length,0);assert.ok(!JSON.stringify(s.logs).includes("secret"));}});
+test("HTML is escaped and source label rendered",async()=>{const s=scenario({readCandidate:async()=>({...candidate,title:"Культура & <цікаві події>",body:candidate.body+" <b>Послуга</b>"})});assert.equal((await s.run()).status,"sent");assert.ok(s.sends[0].includes("&lt;цікаві події&gt;"));assert.ok(s.sends[0].includes("&lt;b&gt;"));});
+test("read-only credential is sent only to fixed Vercel origin, no redirect",async()=>{const secret=JSON.stringify({id:"ecfg_test123",token:"example-secret-not-real"});const result=await readEditorialCandidate(secret,async(url,opts)=>{assert.equal(url,"https://edge-config.vercel.com/ecfg_test123/item/editorial_candidate");assert.equal(opts.redirect,"error");assert.equal(opts.headers.Authorization,"Bearer example-secret-not-real");return {ok:true,status:200,json:async()=>({enabled:false})};});assert.equal(result.enabled,false);});
