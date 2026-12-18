@@ -1,3 +1,4 @@
+import { publishEditorial } from "../lib/editorial-publisher.mjs";
 
 export default async function handler(req, res) {
   if (req.method !== "GET") {
@@ -692,12 +693,21 @@ export default async function handler(req, res) {
       const normalCount = await redis(["ZCARD", NORMAL_QUEUE]);
       const urgentCount = await redis(["ZCARD", URGENT_QUEUE]);
 
+      const editorial = await publishEditorial({
+        config: process.env.AI_EDITORIAL_CONFIG,
+        redis,
+        sendTelegram,
+        lastNews,
+        urgentCount: Number(urgentCount),
+      });
+
       return res.status(200).json({
         success: true,
         checked: successfulFeeds.length,
         freshNews: news.length,
         addedToQueue,
         published: 0,
+        editorial,
         normalQueue: Number(normalCount),
         urgentQueue: Number(urgentCount),
         duplicates,
