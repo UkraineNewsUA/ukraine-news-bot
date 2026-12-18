@@ -1,3 +1,4 @@
+import { recordPersonalPost } from "../lib/personal-news.mjs";
 // Morning forecast for Ukraine NEWS. MET Norway, CC BY 4.0; adapted to Ukrainian.
 // Source: https://docs.api.met.no/doc/locationforecast/datamodel.html
 const ZONE = "Europe/Kyiv";
@@ -115,9 +116,11 @@ export default async function handler(req,res) {
     });
     const result=await response.json();
     if(!response.ok || !result.ok){await redis("DEL",publishKey);throw Error("Telegram publication rejected")}
+    await recordPersonalPost(result.result, ["weather"], "city");
     return res.status(200).json({success:true,published:true,date:day,messageId:result.result?.message_id??null});
   } catch(error) {
     console.error("Morning weather:",error.message);
     return res.status(500).json({success:false,published:false,error:"Morning weather failed"});
   }
 }
+

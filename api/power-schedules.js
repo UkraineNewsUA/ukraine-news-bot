@@ -1,3 +1,4 @@
+import { recordPersonalPost } from "../lib/personal-news.mjs";
 
 export default async function handler(req, res) {
   if (req.method !== "GET") {
@@ -152,6 +153,7 @@ export default async function handler(req, res) {
       "172800",
     ]);
 
+    await recordPersonalPost(telegramResult.result, ["power"]);
     await redis(["DEL", lockKey]);
 
     return res.status(200).json({
@@ -168,3 +170,4 @@ export default async function handler(req, res) {
     });
   }
 }
+

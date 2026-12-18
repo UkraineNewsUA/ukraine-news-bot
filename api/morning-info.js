@@ -1,3 +1,4 @@
+import { recordPersonalPost } from "../lib/personal-news.mjs";
 export default async function handler(req, res) {
   if (req.method !== "GET") {
     return res.status(405).json({ success: false, error: "Method not allowed" });
@@ -69,7 +70,7 @@ export default async function handler(req, res) {
     return result.result;
   }
 
-  async function sendTelegram(text) {
+  async function sendTelegram(text, topics) {
     const response = await fetch(`https://api.telegram.org/bot${token}/sendMessage`, {
       method: "POST",
       headers: { "Content-Type": "application/json" },
@@ -83,6 +84,7 @@ export default async function handler(req, res) {
     });
     const result = await response.json();
     if (!response.ok || !result.ok) throw new Error(result.description || "Telegram send failed");
+    await recordPersonalPost(result.result, topics, topics.includes("weather") ? "both" : null);
   }
 
   const weatherDescription = code => {
@@ -198,7 +200,7 @@ export default async function handler(req, res) {
     let currencyPublished = false;
     if (currencyLock === "OK") {
       try {
-        await sendTelegram(exchangeMessage);
+        await sendTelegram(exchangeMessage, ["currency", "economy"]);
         await redis(["SET", currencyKey, "published", "EX", "172800"]);
         currencyPublished = true;
       } catch (error) {
@@ -212,7 +214,7 @@ export default async function handler(req, res) {
     let weatherPublished = false;
     if (weatherLock === "OK") {
       try {
-        await sendTelegram(weatherMessage);
+        await sendTelegram(weatherMessage, ["weather"]);
         await redis(["SET", weatherKey, "published", "EX", "172800"]);
         weatherPublished = true;
       } catch (error) {
@@ -247,3 +249,4 @@ export default async function handler(req, res) {
     }
   }
 }
+
