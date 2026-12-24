@@ -10,7 +10,7 @@ from urllib.parse import urlparse
 
 FIELDS = ("name", "city", "address", "website", "phone", "source_url")
 def normalized(value):
-    return re.sub(r"\\s+", " ", str(value or "").strip()).casefold()
+    return re.sub(r"\s+", " ", str(value or "").strip()).casefold()
 
 def valid_url(value):
     try:
@@ -66,7 +66,7 @@ def process(input_path, output_path, existing_path=None):
             except (ValueError, TypeError) as exc:
                 record, status, reasons = None, "rejected", ["invalid_json_or_record"]
             stats[status] += 1
-            target.write(json.dumps({"line": line_no, "status": status, "reasons": reasons, "record": record}, ensure_ascii=False) + "\\n")
+            target.write(json.dumps({"line": line_no, "status": status, "reasons": reasons, "record": record}, ensure_ascii=False) + "\n")
     return stats
 
 if __name__ == "__main__":
