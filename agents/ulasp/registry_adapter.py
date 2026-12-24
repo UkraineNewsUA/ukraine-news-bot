@@ -14,7 +14,7 @@ def norm(value):
 def load_registry(csv_path):
     with Path(csv_path).open(encoding="utf-8-sig", newline="") as stream:
         rows = list(csv.reader(stream))
-    if len(rows) < 2 or norm(rows[1][1]) != norm("назва закладу"):
+    if len(rows) < 2 or len(rows[1]) < 2 or norm(rows[1][1]) != norm("назва закладу"):
         raise ValueError("Unexpected ULASP registry header; no changes made")
     records = []
     for row in rows[2:]:
