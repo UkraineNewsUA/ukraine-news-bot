@@ -23,7 +23,7 @@ def identity(record):
     website = normalized(record.get("website"))
     if valid_url(website):
         host = urlparse(website).hostname or ""
-        return ("site", host.removeprefix("www."))
+        return ("site", (host[4:] if host.startswith("www.") else host))
     return ("place", normalized(record.get("name")), normalized(record.get("city")), normalized(record.get("address")))
 
 def evaluate(record, seen):
